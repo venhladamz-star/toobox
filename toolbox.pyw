@@ -13,7 +13,7 @@ import urllib.request
 import zipfile
 import shutil
 import urllib.parse
-import ssl
+import locale
 import json
 import ctypes
 try:
@@ -44,20 +44,45 @@ try:
     HAVE_WIN32 = True
 except ImportError:
     HAVE_WIN32 = False
-BG = '#F1F5F9'
-PANEL = '#FFFFFF'
-CARD = '#FFFFFF'
-INPUT = '#F1F5F9'
-BORDER = '#E2E8F0'
-SEC = '#E2E8F0'   # nút phụ xám — nổi trên card trắng/nền xám
-ACCENT = '#3B82F6'
-ACCENT2 = '#22C55E'
-ACCENT3 = '#1D4ED8'
-ACCENT4 = '#FBBF24'
-DANGER = '#F87171'
-WARN = '#D97706'
-TXT = '#0F172A'
-MUTED = '#475569'
+
+# ═══════════════════════════════════════════════════════════════════════
+# Design tokens — nguồn màu duy nhất (xem DESIGN.md). Đổi ở đây = đổi toàn
+# app: mọi call-site đều tham chiếu tên hằng, không hardcode hex.
+# Thứ tự: nền/bề mặt → chữ → nhấn → trạng thái → tương thích tên cũ.
+# ═══════════════════════════════════════════════════════════════════════
+# Nền & bề mặt
+BG = '#F5F7FB'            # nền app (xám mát, dịu hơn slate)
+PANEL = '#FFFFFF'         # panel / thanh bên
+CARD = '#FFFFFF'          # card nội dung
+INPUT = '#F7F9FC'         # vùng lõm (log, rãnh cuộn)
+INPUT_BORDER = '#D7DEEA'  # viền ô nhập
+BORDER = '#E4E9F2'        # viền card / đường kẻ
+DIVIDER = '#EEF1F7'       # kẻ mảnh phân tách
+HOVER = '#EEF2FA'         # nền khi rê chuột
+SEC = '#EDF1F7'           # nút phụ xám nhạt
+# Chữ
+TXT = '#111827'           # chữ chính (ink)
+MUTED = '#556075'         # chữ phụ
+FAINT = '#8A94A6'         # chữ mờ (caption)
+# Nhấn — Indigo
+ACCENT = '#4F46E5'        # indigo chính
+ACCENT_DEEP = '#4338CA'   # indigo đậm (hover / nút nhấn)
+ACCENT_SOFT = '#EEF0FE'   # nền tint (active / hover nhấn)
+ACCENT_FG = '#3730A3'     # chữ trên nền tint
+# Trạng thái
+SUCCESS = '#15803D'
+SUCCESS_SOFT = '#E8F6EE'
+WARN = '#B45309'
+WARN_SOFT = '#FDF3E7'
+DANGER = '#DC2626'
+DANGER_SOFT = '#FDECEC'
+# Tương thích tên cũ (call-site hiện có dùng các tên này)
+ACCENT2 = SUCCESS         # xanh lá: "bắt đầu/resume", log OK
+ACCENT3 = ACCENT          # hành động chính
+ACCENT4 = '#F59E0B'       # thanh tiến trình / chú ý (amber)
+# Chữ — Segoe UI có sẵn trên mọi Windows; Semibold thay cho bold thô
+FONT = 'Segoe UI'
+FONT_MONO = 'Consolas'
 class SafeStdoutRedirector:
     def __init__(self, app_instance, text_widget):
         self.app = app_instance
@@ -98,7 +123,7 @@ class SafeStdoutRedirector:
                                 tag_name = f'ansi_{r}_{g}_{b}'
                                 self.widget.tag_config(tag_name, foreground=hex_color)
                                 current_tag = tag_name
-                            except Exception as e:
+                            except Exception:
                                 pass
                     else:
                         if '1' in code.split(';'):
@@ -127,6 +152,131 @@ class SafeStdoutRedirector:
         self.widget.configure(state='disabled')
     def flush(self):
         return None
+# Các thư mục cài Office chuẩn — dùng CHUNG cho kiểm tra trạng thái VÀ kích hoạt
+# (trước đây 2 danh sách lệch nhau: status "✅ Đã cài" với Office 15 nhưng activate
+# từ chối "Chưa cài Office!")
+OFFICE_PATHS = (
+    r'C:\Program Files\Microsoft Office',
+    r'C:\Program Files (x86)\Microsoft Office',
+    r'C:\Program Files\Microsoft Office 15',
+)
+
+
+STARTUP_BACKUP = os.path.join(
+    os.environ.get('APPDATA', os.path.expanduser('~')), 'Toolbox',
+    'startup_disabled.json')
+
+
+def _startup_backup_load():
+    try:
+        with open(STARTUP_BACKUP, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _startup_backup_save(data):
+    os.makedirs(os.path.dirname(STARTUP_BACKUP), exist_ok=True)
+    with open(STARTUP_BACKUP, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+
+
+def list_startup_items():
+    """Mục khởi động: HKCU/HKLM Run + thư mục Startup (user + chung).
+    Mục đã bị app Tắt (Run value xoá / file .disabled) vẫn hiện ở chế độ Tắt."""
+    import winreg
+    items = []
+    for loc, hive in (('HKCU Run', winreg.HKEY_CURRENT_USER),
+                      ('HKLM Run', winreg.HKEY_LOCAL_MACHINE)):
+        try:
+            with winreg.OpenKey(
+                    hive, r'Software\Microsoft\Windows\CurrentVersion\Run') as k:
+                i = 0
+                while True:
+                    try:
+                        name, val, _t = winreg.EnumValue(k, i)
+                        items.append({'name': name, 'loc': loc,
+                                      'cmd': str(val), 'enabled': True})
+                        i += 1
+                    except OSError:
+                        break
+        except OSError:
+            pass
+    startup_user = os.path.expanduser(
+        r'~\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup')
+    startup_common = os.path.join(
+        os.environ.get('ProgramData', r'C:\ProgramData'),
+        r'Microsoft\Windows\Start Menu\Programs\Startup')
+    for base, loc in ((startup_user, 'Startup (user)'),
+                      (startup_common, 'Startup (chung)')):
+        try:
+            for fn in sorted(os.listdir(base)):
+                if fn.lower() == 'desktop.ini':
+                    continue
+                p = os.path.join(base, fn)
+                if fn.lower().endswith('.disabled'):
+                    items.append({'name': fn[:-len('.disabled')], 'loc': loc,
+                                  'cmd': p, 'enabled': False})
+                else:
+                    items.append({'name': fn, 'loc': loc,
+                                  'cmd': p, 'enabled': True})
+        except OSError:
+            pass
+    # Merge các mục Run đã bị Tắt bởi app (giá trị lưu trong backup JSON)
+    have = {(i['loc'], i['name']) for i in items}
+    for key, val in _startup_backup_load().items():
+        loc, name = key.split('\\', 1)
+        if (loc, name) not in have:
+            items.append({'name': name, 'loc': loc, 'cmd': str(val),
+                          'enabled': False})
+    return items
+
+
+def set_startup_item_enabled(item, enable):
+    """Bật/tắt 1 mục khởi động. Run key → xoá/ghi lại value (giữ bản backup trong
+    STARTUP_BACKUP để bật lại được); file thư mục Startup → đổi tên .disabled.
+    Trả (ok, thông_điệp)."""
+    import winreg
+    loc = item['loc']
+    if loc in ('HKCU Run', 'HKLM Run'):
+        hive = (winreg.HKEY_CURRENT_USER if loc == 'HKCU Run'
+                else winreg.HKEY_LOCAL_MACHINE)
+        path = r'Software\Microsoft\Windows\CurrentVersion\Run'
+        key = '%s\\%s' % (loc, item['name'])
+        try:
+            if enable:
+                val = _startup_backup_load().get(key, item['cmd'])
+                with winreg.CreateKeyEx(hive, path, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, item['name'], 0, winreg.REG_SZ, val)
+                data = _startup_backup_load()
+                if key in data:
+                    del data[key]
+                    _startup_backup_save(data)
+                return True, 'Đã bật lại "%s".' % item['name']
+            with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as k:
+                cur, _t = winreg.QueryValueEx(k, item['name'])
+            with winreg.CreateKeyEx(hive, path, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, item['name'])
+            data = _startup_backup_load()
+            data[key] = cur
+            _startup_backup_save(data)
+            return True, 'Đã tắt "%s" — bật lại bất cứ lúc nào.' % item['name']
+        except OSError as e:
+            return False, 'Lỗi registry%s: %s' % (
+                ' (cần Administrator)' if loc == 'HKLM Run' else '', e)
+    # File trong thư mục Startup → đổi tên .disabled
+    p = item['cmd']
+    if enable:
+        target = p[:-len('.disabled')] if p.lower().endswith('.disabled') else p
+    else:
+        target = p + '.disabled'
+    try:
+        os.rename(p, target)
+        return True, 'Đã %s "%s".' % ('bật lại' if enable else 'tắt', item['name'])
+    except OSError as e:
+        return False, 'Lỗi đổi tên file: %s' % e
+
+
 class App:
     # Nguồn bộ cài Office chính thức (Microsoft CDN). Thêm key mới vào dict này
     # là tab Kích Hoạt tự có thêm nút tải — không phải đụng tới phần giao diện.
@@ -174,8 +324,16 @@ class App:
         self.root.resizable(True, True)
         self.root.wm_attributes('-topmost', False)
         self._scroll_canvases = []   # canvas cuộn của từng tab (đăng ký ở _scroll_area)
+        self._wheel_rem = 0.0
+
         def _on_mousewheel(event):
-            steps = int(-1 * (event.delta / 120))
+            # Tích lũy phần lẻ: trackpad precision ra delta < 120 → int() từng
+            # trunc về 0 = cuộn không ăn
+            self._wheel_rem += event.delta
+            steps = int(-1 * (self._wheel_rem / 120))
+            if not steps:
+                return
+            self._wheel_rem -= -steps * 120   # giữ lại phần lẻ
             self._scroll_wheel(
                 event.widget.winfo_containing(event.x_root, event.y_root), steps)
         self.root.bind_all('<MouseWheel>', _on_mousewheel)
@@ -236,17 +394,45 @@ class App:
                 return False
         return result['v']
 
-    def _safe_close(self):
-        """Chặn đóng app khi tab 'Sau cài Win' đang chạy dở — đóng giữa chừng
-        có thể để services Windows kẹt STOP / registry ghi dở dang."""
+    def _close_blocked_reason(self):
+        """Lý do KHÔNG được đóng app lúc này; None = đóng thoải mái."""
         if getattr(self, '_post_running', False):
+            return 'thao tác "Sau cài Win"'
+        if getattr(self, '_app_batch_running', False):
+            return 'đang cài app hàng loạt'
+        if getattr(self, 'is_downloading', False):
+            return 'đang tải video'
+        if getattr(self, '_opt_running', False):
+            return 'đang tối ưu mạng'
+        return None
+
+    def _rescue_suspended(self, log=None):
+        """Resume mọi tiến trình còn bị suspend — đóng app giữa chừng mà không
+        resume thì chúng đóng băng tới khi reboot."""
+        for pid in list(getattr(self, '_susp_rescue', ())):
+            try:
+                import psutil as _psutil
+                _psutil.Process(pid).resume()
+                if log:
+                    log(f"▶️ Đã phục hồi (rescue) PID {pid}\n", "ok")
+            except Exception:
+                pass
+            finally:
+                self._susp_rescue.discard(pid)
+
+    def _safe_close(self):
+        """Chặn đóng app khi có thao tác đang chạy dở — đóng giữa chừng có thể
+        để services/registry/tiến trình suspend ở trạng thái dở dang."""
+        reason = self._close_blocked_reason()
+        if reason:
             messagebox.showwarning(
                 'Đang chạy dở',
-                'Có thao tác "Sau cài Win" đang chạy.\n'
-                'Hãy chờ hoàn tất rồi mới đóng app — đóng giữa chừng có thể '
-                'để services Windows ở trạng thái dở dang.',
+                'Đang %s — hãy chờ hoàn tất rồi mới đóng app.\n'
+                'Đóng giữa chừng có thể để thao tác dở dang (services, file, '
+                'tiến trình đóng băng).' % reason,
                 parent=self.root)
             return
+        self._rescue_suspended()
         self.root.destroy()
 
     def _build(self):
@@ -269,56 +455,111 @@ class App:
         # Tab mặc định: Tải Nhạc/Video
         self._switch_tab(1)
     def _side_bar(self):
-        """Menu dọc trái kiểu Skylearn + nút hamburger thu gọn."""
-        bar = tk.Frame(self.root, bg=PANEL, width=160)
+        """Thanh điều hướng trái: khối brand + các mục nav dạng pill có hover."""
+        bar = tk.Frame(self.root, bg=PANEL, width=224)
         bar.pack(side='left', fill='y')
         bar.pack_propagate(False)
         self._nav_bar = bar
         self._nav_collapsed = False
+        self._nav_active = 1
+        # Nút thu gọn/mở ☰
         self.btn_nav_toggle = tk.Button(
             bar, text='☰', command=self._toggle_nav,
-            bg=PANEL, fg=TXT, font=('Segoe UI', 12, 'bold'),
-            relief='flat', cursor='hand2', anchor='w', padx=10)
-        self.btn_nav_toggle.pack(fill='x', padx=6, pady=(8, 2), ipady=4)
+            bg=PANEL, fg=MUTED, activebackground=HOVER, activeforeground=TXT,
+            font=(FONT, 13, 'bold'), relief='flat', cursor='hand2',
+            anchor='w', padx=14, bd=0)
+        self.btn_nav_toggle.pack(fill='x', pady=(10, 2), ipady=4)
+        # Khối brand: mark tint + tên + phụ đề, ngăn bởi đường kẻ
         self._nav_brand = tk.Frame(bar, bg=PANEL)
-        tk.Label(self._nav_brand, text='🧰 Toolbox', bg=PANEL, fg=ACCENT,
-                 font=('Segoe UI', 13, 'bold')).pack(anchor='w', padx=10)
-        tk.Label(self._nav_brand, text='Windows Utility', bg=PANEL, fg=MUTED,
-                 font=('Segoe UI', 8)).pack(anchor='w', padx=10, pady=(0, 8))
+        brand_row = tk.Frame(self._nav_brand, bg=PANEL)
+        brand_row.pack(fill='x', padx=14, pady=(4, 10))
+        tk.Label(brand_row, text='🧰', bg=ACCENT_SOFT, fg=ACCENT,
+                 font=(FONT, 15)).pack(side='left', ipadx=4, ipady=1)
+        bt = tk.Frame(brand_row, bg=PANEL)
+        bt.pack(side='left', padx=(10, 0))
+        tk.Label(bt, text='Toolbox', bg=PANEL, fg=TXT,
+                 font=(FONT, 13, 'bold')).pack(anchor='w')
+        tk.Label(bt, text='Windows Utility', bg=PANEL, fg=FAINT,
+                 font=(FONT, 8)).pack(anchor='w')
+        tk.Frame(self._nav_brand, bg=DIVIDER, height=1).pack(fill='x', padx=14)
+        # Các mục nav
         self._nav_btns = {}
-        self._nav_labels = {1: ('Tải Nhạc/Vid', '📥'), 2: ('🧩 Tải App', '🧩'),
-                            3: ('📶 WiFi', '📶'), 4: ('Local', '💻'),
-                            5: ('🛠 Sau cài Win', '🛠')}
+        self._nav_widgets = {}
+        self._nav_labels = {1: ('Tải Nhạc/Video', '📥'), 2: ('Tải Ứng Dụng', '🧩'),
+                            3: ('WiFi & Mạng', '📶'), 4: ('Kích Hoạt', '💻'),
+                            5: ('Sau Cài Win', '🛠')}
         for idx in self._nav_labels:
-            b = tk.Button(bar, text='', command=lambda i=idx: self._switch_tab(i),
-                          bg=PANEL, fg=MUTED, font=('Segoe UI', 10, 'bold'),
-                          relief='flat', cursor='hand2', anchor='w', padx=10)
-            b.pack(fill='x', padx=6, pady=2, ipady=6)
-            self._nav_btns[idx] = b
-        self.lbl_status = tk.Label(bar, text='Chờ...', bg=PANEL, fg=MUTED,
-                                   font=('Segoe UI', 8))
+            self._nav_btns[idx] = self._make_nav_item(bar, idx)
+        self.lbl_status = tk.Label(bar, text='Sẵn sàng', bg=PANEL, fg=FAINT,
+                                   font=(FONT, 8), anchor='w', justify='left')
         self._layout_nav()
+
+    def _make_nav_item(self, parent, idx):
+        """Một mục nav = Frame bọc (thanh accent trái + nhãn). Trả về row."""
+        row = tk.Frame(parent, bg=PANEL, cursor='hand2')
+        accent = tk.Frame(row, bg=PANEL, width=3)
+        accent.pack(side='left', fill='y')
+        lbl = tk.Label(row, text='', bg=PANEL, fg=MUTED,
+                       font=(FONT, 10, 'bold'), anchor='w', padx=12, pady=8)
+        lbl.pack(side='left', fill='x', expand=True)
+        self._nav_widgets[idx] = {'row': row, 'accent': accent, 'label': lbl}
+        for w in (row, accent, lbl):
+            w.bind('<Button-1>', lambda e, i=idx: self._switch_tab(i))
+            w.bind('<Enter>', lambda e, i=idx: self._nav_hover_on(i))
+            w.bind('<Leave>', lambda e, i=idx: self._nav_hover_off(i))
+        return row
+
+    def _nav_set_active(self, idx):
+        """Tô nổi mục đang chọn: nền tint + thanh accent trái + chữ đậm."""
+        self._nav_active = idx
+        for i, w in self._nav_widgets.items():
+            active = (i == idx)
+            bg = ACCENT_SOFT if active else PANEL
+            w['row'].config(bg=bg)
+            w['label'].config(bg=bg, fg=ACCENT_FG if active else MUTED)
+            w['accent'].config(bg=ACCENT if active else PANEL)
+
+    def _nav_hover_on(self, idx):
+        if idx == self._nav_active:
+            return
+        w = self._nav_widgets[idx]
+        w['row'].config(bg=HOVER)
+        w['label'].config(bg=HOVER, fg=TXT)
+
+    def _nav_hover_off(self, idx):
+        if idx == self._nav_active:
+            return
+        w = self._nav_widgets[idx]
+        w['row'].config(bg=PANEL)
+        w['label'].config(bg=PANEL, fg=MUTED)
+
     def _layout_nav(self):
         """Xếp lại sidebar theo chế độ mở rộng/thu gọn."""
         for w in (self._nav_brand, *self._nav_btns.values(), self.lbl_status):
             w.pack_forget()
-        if self._nav_collapsed:
-            self._nav_bar.config(width=52)
-            for idx, b in self._nav_btns.items():
-                b.config(text=self._nav_labels[idx][1],
-                         anchor='center', padx=0)
-                b.pack(fill='x', padx=6, pady=2, ipady=6)
-        else:
-            self._nav_bar.config(width=160)
-            self._nav_brand.pack(fill='x')
-            for idx, b in self._nav_btns.items():
-                b.config(text=self._nav_labels[idx][0], anchor='w', padx=10)
-                b.pack(fill='x', padx=6, pady=2, ipady=6)
-            self.lbl_status.pack(side='bottom', padx=10, pady=10)
+        collapsed = self._nav_collapsed
+        self._nav_bar.config(width=60 if collapsed else 224)
+        if not collapsed:
+            self._nav_brand.pack(fill='x', pady=(2, 8))
+        for idx, row in self._nav_btns.items():
+            lbl = self._nav_widgets[idx]['label']
+            if collapsed:
+                lbl.config(text=self._nav_labels[idx][1], anchor='center',
+                           padx=0, font=(FONT, 13))
+            else:
+                lbl.config(text='%s   %s' % (self._nav_labels[idx][1],
+                                             self._nav_labels[idx][0]),
+                           anchor='w', padx=12, font=(FONT, 10, 'bold'))
+            row.pack(fill='x', padx=(6 if collapsed else 10), pady=1)
+        if not collapsed:
+            self.lbl_status.pack(side='bottom', anchor='w', padx=18, pady=12)
+        self._nav_set_active(self._nav_active)
+
     def _toggle_nav(self):
         """Thu gọn/mở rộng sidebar (nút hamburger ☰)."""
         self._nav_collapsed = not self._nav_collapsed
         self._layout_nav()
+
     def _switch_tab(self, tab_idx):
         frames = {1: self.tab_dl_frame, 2: self.tab_app_frame,
                   3: self.tab_net_frame, 4: self.tab_act_frame,
@@ -327,14 +568,11 @@ class App:
                 4: '640x600', 5: '640x620'}
         for f in frames.values():
             f.pack_forget()
-        for b in self._nav_btns.values():
-            b.config(bg=PANEL, fg=MUTED)
         # Đang maximized thì giữ nguyên cỡ (không ép geometry từng tab);
         # chỉ resize khi cửa sổ ở trạng thái thường.
         if self.root.state() != 'zoomed':
             self.root.geometry(geos[tab_idx])
-        # Nút active kiểu Skylearn: nền Sky Soft + chữ Sky Deep
-        self._nav_btns[tab_idx].config(bg='#DBEAFE', fg='#1D4ED8')
+        self._nav_set_active(tab_idx)
         frames[tab_idx].pack(fill='both', expand=True)
 
     def _scroll_area(self, outer):
@@ -362,6 +600,67 @@ class App:
         self._scroll_canvases.append(canvas)
         return body
 
+    # ── Widget dùng chung: header, card, nút, ô nhập, log ────────────────
+    def _ui_header(self, parent, title, subtitle=''):
+        """Tiêu đề + mô tả đầu mỗi tab, ngăn cách bằng đường kẻ mảnh."""
+        wrap = tk.Frame(parent, bg=BG)
+        wrap.pack(fill='x', padx=12, pady=(14, 10))
+        tk.Label(wrap, text=title, bg=BG, fg=TXT,
+                 font=(FONT, 16, 'bold')).pack(anchor='w')
+        if subtitle:
+            sub = tk.Label(wrap, text=subtitle, bg=BG, fg=MUTED, font=(FONT, 9),
+                           justify='left', anchor='w')
+            sub.pack(anchor='w', fill='x', pady=(2, 0))
+
+            def _fit(_e=None, lbl=sub, holder=wrap):
+                # Bám theo bề rộng thật để mô tả tự xuống dòng, không bị cắt
+                try:
+                    w = holder.winfo_width()
+                    if w > 60:
+                        lbl.config(wraplength=w)
+                except tk.TclError:
+                    pass
+            wrap.bind('<Configure>', _fit)
+        tk.Frame(wrap, bg=BORDER, height=1).pack(fill='x', pady=(10, 0))
+        return wrap
+
+    def _ui_card(self, parent, title=None):
+        """Card trắng viền nhẹ, đã pack sẵn — trả về Frame trong để đặt nội dung."""
+        card = tk.Frame(parent, bg=CARD, highlightbackground=BORDER,
+                        highlightthickness=1, padx=12, pady=10)
+        card.pack(fill='x', padx=12, pady=(0, 8))
+        if title:
+            tk.Label(card, text=title, bg=CARD, fg=TXT,
+                     font=(FONT, 10, 'bold')).pack(anchor='w', pady=(0, 6))
+        return card
+
+    def _ui_btn_primary(self, parent, text, command, icon=''):
+        return tk.Button(parent, text=('%s  %s' % (text, icon)).strip(),
+                         command=command, bg=ACCENT, fg='#FFFFFF',
+                         activebackground=ACCENT_DEEP, activeforeground='#FFFFFF',
+                         font=(FONT, 10, 'bold'), relief='flat', cursor='hand2',
+                         padx=16, pady=6, bd=0)
+
+    def _ui_btn_secondary(self, parent, text, command, icon=''):
+        return tk.Button(parent, text=('%s  %s' % (text, icon)).strip(),
+                         command=command, bg=SEC, fg=TXT,
+                         activebackground=BORDER, activeforeground=TXT,
+                         font=(FONT, 9, 'bold'), relief='flat', cursor='hand2',
+                         highlightbackground=INPUT_BORDER, highlightthickness=1,
+                         padx=12, pady=4, bd=0)
+
+    def _ui_bind_entry_focus(self, entry, wrap):
+        """Ô nhập: viền sáng lên khi focus để biết đang gõ ở đâu."""
+        entry.bind('<FocusIn>', lambda _e: wrap.config(bg=ACCENT))
+        entry.bind('<FocusOut>', lambda _e: wrap.config(bg=INPUT_BORDER))
+
+    def _ui_log(self, parent, height=6):
+        """Vùng log: nền trắng, viền nhẹ, font mono."""
+        return st.ScrolledText(parent, bg='#FFFFFF', fg=MUTED,
+                               font=(FONT_MONO, 9), relief='flat', wrap='word',
+                               height=height, highlightbackground=BORDER,
+                               highlightthickness=1)
+
     def _scroll_wheel(self, widget, steps):
         """Định tuyến lăn chuột: Text/Treeview cuộn nội dung của nó, còn lại
         cuộn canvas của tab (bỏ qua Canvas con như thanh progress)."""
@@ -387,55 +686,53 @@ class App:
         self.tab_app_frame = tk.Frame(self.content, bg=BG)
         body = self._scroll_area(self.tab_app_frame)
         self._app_batch_running = False
-        # Hàng thao tác trên cùng: nút Cài đặt + bộ đếm tick
+        self._ui_header(body, 'Tải Ứng Dụng',
+                        'Tick app cần cài → tool tải hết một lượt, rồi cài lần '
+                        'lượt từng app.')
+        # Hàng thao tác: nút Cài đặt + bộ đếm tick + % tiến độ
         top = tk.Frame(body, bg=BG)
-        top.pack(fill='x', padx=10, pady=(10, 2))
-        self.btn_app_install = tk.Button(
-            top, text='  ⚙ CẢI ĐẶT  ▶', command=self._start_app_batch,
-            bg=ACCENT, fg=BG, font=('Segoe UI', 10, 'bold'),
-            relief='flat', cursor='hand2')
-        self.btn_app_install.pack(side='left', fill='x', expand=True, ipady=4)
+        top.pack(fill='x', padx=12, pady=(0, 6))
+        self.btn_app_install = self._ui_btn_primary(
+            top, 'Cài đặt đã tick', self._start_app_batch, icon='⚙')
+        self.btn_app_install.pack(side='left')
         self.lbl_app_picked = tk.Label(top, text='Đã tick: 0/16', bg=BG,
-                                       fg=MUTED, font=('Segoe UI', 8))
-        self.lbl_app_picked.pack(side='right', padx=(8, 0))
+                                       fg=MUTED, font=(FONT, 9))
+        self.lbl_app_picked.pack(side='left', padx=10)
+        self.lbl_app_pct = tk.Label(top, text='0%', bg=BG, fg=MUTED,
+                                    font=(FONT, 9, 'bold'))
+        self.lbl_app_pct.pack(side='right')
         # Tiến độ tổng: (số app đã xong + % file hiện tại) / tổng app
-        self.app_canvas = tk.Canvas(body, bg='#DBEAFE', height=8,
+        self.app_canvas = tk.Canvas(body, bg=ACCENT_SOFT, height=8,
                                     highlightthickness=0)
-        self.app_canvas.pack(fill='x', padx=10, pady=(4, 0))
-        self.lbl_app_pct = tk.Label(body, text='0%', bg=BG,
-                                    fg=ACCENT3, font=('Segoe UI', 8, 'bold'))
-        self.lbl_app_pct.pack(anchor='e', padx=10)
+        self.app_canvas.pack(fill='x', padx=12, pady=(0, 8))
         # Danh sách 2 cột × 4 nhóm — cột dài nhất 9 dòng nên vừa khung, không cuộn
-        cols = tk.Frame(body, bg=BG)
-        cols.pack(fill='x', padx=8, pady=(2, 4))
+        cols = self._ui_card(body)
         self.app_vars = {}
         for col_idx, groups in enumerate((('browser', 'chat'), ('input', 'tools'))):
-            col = tk.Frame(cols, bg=BG)
+            col = tk.Frame(cols, bg=CARD)
             col.pack(side='left', fill='both', expand=True,
                      padx=(0, 6) if col_idx == 0 else (6, 0))
             for g in groups:
-                tk.Label(col, text=GROUP_LABELS[g], bg=PANEL, fg=TXT,
-                         font=('Segoe UI', 8, 'bold'), anchor='w'
-                         ).pack(fill='x', pady=(4, 1))
+                tk.Label(col, text=GROUP_LABELS[g], bg=CARD, fg=ACCENT_FG,
+                         font=(FONT, 8, 'bold'), anchor='w'
+                         ).pack(fill='x', pady=(6, 1))
                 for ap in [x for x in APP_SOURCES if x['group'] == g]:
                     var = tk.BooleanVar(value=False)
                     tk.Checkbutton(
                         col, text=ap['name'], variable=var,
                         command=self._update_app_picked_label,
-                        bg=BG, fg=TXT, selectcolor='#FFFFFF',
-                        activebackground=BG, activeforeground=TXT,
-                        font=('Segoe UI', 8), anchor='w', justify='left',
+                        bg=CARD, fg=TXT, selectcolor='#FFFFFF',
+                        activebackground=CARD, activeforeground=TXT,
+                        font=(FONT, 9), anchor='w', justify='left',
                         cursor='hand2', highlightthickness=0
                     ).pack(fill='x', anchor='w', ipady=1)
                     self.app_vars[ap['key']] = var
         # Console log — luồng tải ghi từ thread nên mọi cập nhật đi qua _post()
-        self.app_log_txt = st.ScrolledText(body, bg='#FFFFFF',
-                                           fg=MUTED, font=('Courier New', 8),
-                                           relief='flat', wrap='word', height=7)
+        self.app_log_txt = self._ui_log(body, height=7)
         for t, c in [('n', MUTED), ('ok', ACCENT2), ('warn', WARN),
                      ('danger', DANGER), ('cyber', ACCENT3)]:
             self.app_log_txt.tag_config(t, foreground=c)
-        self.app_log_txt.pack(fill='x', padx=10, pady=(2, 8))
+        self.app_log_txt.pack(fill='x', padx=12, pady=(0, 12))
         self._log_app_console(' Tick app cần cài rồi bấm "CẢI ĐẶT" — '
                               'tải hết trước, rồi cài lần lượt từng app.', 'cyber')
 
@@ -478,7 +775,7 @@ class App:
             return
         self._app_batch_running = True
         self.btn_app_install.config(state='disabled', bg=BORDER, fg=MUTED,
-                                    text=' ĐANG TẢI… ')
+                                    text='⏳ Đang tải…')
         self._clear_app_console()
         self._update_app_progress(0)
         self._log_app_console('🚀 Đã chọn %d app — tải hết trước, '
@@ -487,6 +784,15 @@ class App:
                          daemon=True).start()
 
     def _run_app_batch(self, picked):
+        """Bọc ngoài: exception giữa Phase B/từng kết từng làm nút kẹt disable +
+        cờ _app_batch_running bật mãi — finally LUÔN trả nút (theo convention
+        _download_worker / _net_optimization_thread)."""
+        try:
+            self._run_app_batch_impl(picked)
+        finally:
+            self._post(self._finish_app_batch)
+
+    def _run_app_batch_impl(self, picked):
         # Phase A — tải tuần tự (lỗi 1 app được log + bỏ qua, không dừng loạt)
         dest = apps_download_dir()
         try:
@@ -496,7 +802,6 @@ class App:
                 log_cb=self._log_app_console)
         except Exception as e:
             self._log_app_console('❌ Lỗi hệ thống khi tải: %s' % e, 'danger')
-            self._post(self._finish_app_batch)
             return
         # Phase B — cài lần lượt: app kế chỉ mở khi người dùng đóng wizard app trước
         for key in res['ok']:
@@ -540,69 +845,69 @@ class App:
                      'bạn đóng app trước.')
         self._log_app_console('\n'.join(lines),
                               'ok' if not res['failed'] else 'warn')
-        self._post(self._finish_app_batch)
 
     def _finish_app_batch(self):
         self._app_batch_running = False
-        self.btn_app_install.config(state='normal', bg=ACCENT, fg=BG,
-                                    text='  ⚙ CẢI ĐẶT  ▶')
+        self.btn_app_install.config(state='normal', bg=ACCENT, fg='#FFFFFF',
+                                    text='Cài đặt đã tick  ⚙')
 
     # ── Tab "🛠 Sau cài Win": 7 tweak + quét ổ EFI + dọn Update Cache ───────
     def _build_post_tab(self):
         self.tab_post_frame = tk.Frame(self.content, bg=BG)
         body = self._scroll_area(self.tab_post_frame)
         self._post_running = False
+        self._ui_header(body, 'Sau Cài Win',
+                        'Tinh chỉnh Windows sau khi cài lại: tắt telemetry, ẩn ổ '
+                        'EFI, dọn cache Update…')
         # Hàng nút: Áp dụng batch (chính) + 2 nút chạy riêng
         top = tk.Frame(body, bg=BG)
-        top.pack(fill='x', padx=10, pady=(10, 2))
-        self.btn_post_apply = tk.Button(
-            top, text='  ⚙ ÁP DỤT ĐÃ TICK  ▶', command=self._start_post_batch,
-            bg=ACCENT, fg='white', font=('Segoe UI', 10, 'bold'),
-            relief='flat', cursor='hand2')
-        self.btn_post_apply.pack(side='left', fill='x', expand=True, ipady=4)
-        self.btn_post_efi = tk.Button(
-            top, text='🔍 Quét ổ EFI', command=self._start_efi_scan,
-            bg=SEC, fg=ACCENT3, font=('Segoe UI', 9, 'bold'),
-            relief='flat', cursor='hand2',
-            highlightbackground=BORDER, highlightthickness=1)
-        self.btn_post_efi.pack(side='left', fill='y', padx=(6, 0), ipady=4)
-        self.btn_post_wu = tk.Button(
-            top, text='🧹 Dọn Update Cache', command=self._start_wu_clean,
-            bg=SEC, fg=ACCENT3, font=('Segoe UI', 9, 'bold'),
-            relief='flat', cursor='hand2',
-            highlightbackground=BORDER, highlightthickness=1)
-        self.btn_post_wu.pack(side='left', fill='y', padx=(6, 0), ipady=4)
+        top.pack(fill='x', padx=12, pady=(0, 6))
+        self.btn_post_apply = self._ui_btn_primary(
+            top, 'Áp dụng đã tick', self._start_post_batch, icon='⚙')
+        self.btn_post_apply.pack(side='left')
+        self.btn_post_efi = self._ui_btn_secondary(
+            top, 'Quét ổ EFI', self._start_efi_scan, icon='🔍')
+        self.btn_post_efi.pack(side='left', padx=(8, 0))
+        self.btn_post_wu = self._ui_btn_secondary(
+            top, 'Dọn Update Cache', self._start_wu_clean, icon='🧹')
+        self.btn_post_wu.pack(side='left', padx=(8, 0))
         # Tiến độ batch
-        self.post_canvas = tk.Canvas(body, bg='#DBEAFE', height=8,
+        self.post_canvas = tk.Canvas(body, bg=ACCENT_SOFT, height=8,
                                      highlightthickness=0)
-        self.post_canvas.pack(fill='x', padx=10, pady=(6, 0))
-        self.lbl_post_pct = tk.Label(body, text='0%', bg=BG,
-                                     fg=ACCENT3, font=('Segoe UI', 8, 'bold'))
-        self.lbl_post_pct.pack(anchor='e', padx=10)
+        self.post_canvas.pack(fill='x', padx=12, pady=(0, 8))
+        self.lbl_post_pct = tk.Label(body, text='0%', bg=BG, fg=MUTED,
+                                     font=(FONT, 9, 'bold'))
+        self.lbl_post_pct.pack(anchor='e', padx=12)
         # 7 checkbox — default theo POST_TWEAKS (5 bật sẵn)
-        cb = tk.Frame(body, bg=BG)
-        cb.pack(fill='x', padx=10, pady=(2, 4))
+        cb = self._ui_card(body)
         self.post_vars = {}
         for t in POST_TWEAKS:
             var = tk.BooleanVar(value=t['default'])
             tk.Checkbutton(
-                cb, text=t['name'], variable=var, bg=BG, fg=TXT, selectcolor='#FFFFFF',
-                activebackground=BG, activeforeground=TXT, font=('Segoe UI', 8),
+                cb, text=t['name'], variable=var, bg=CARD, fg=TXT, selectcolor='#FFFFFF',
+                activebackground=CARD, activeforeground=TXT, font=(FONT, 9),
                 anchor='w', justify='left', cursor='hand2', highlightthickness=0
             ).pack(fill='x', anchor='w', ipady=1)
             self.post_vars[t['id']] = var
+        # Restore Point trước batch — tweak gây lỗi thì còn đường lùi
+        self.v_post_restorepoint = tk.BooleanVar(value=True)
+        tk.Frame(cb, bg=DIVIDER, height=1).pack(fill='x', pady=6)
+        tk.Checkbutton(
+            cb, text='🛟 Tạo Restore Point trước khi áp dụng (khôi phục được nếu có lỗi)',
+            variable=self.v_post_restorepoint, bg=CARD, fg=TXT, selectcolor='#FFFFFF',
+            activebackground=CARD, activeforeground=TXT, font=(FONT, 9, 'bold'),
+            anchor='w', justify='left', cursor='hand2', highlightthickness=0
+        ).pack(fill='x', anchor='w', ipady=1)
         # Console log — luồng chạy nền ghi từ thread nên mọi cập nhật qua _post()
-        self.post_log_txt = st.ScrolledText(body, bg='#FFFFFF',
-                                            fg=MUTED, font=('Courier New', 8),
-                                            relief='flat', wrap='word', height=8)
+        self.post_log_txt = self._ui_log(body, height=8)
         for t, c in [('n', MUTED), ('ok', ACCENT2), ('warn', WARN),
                      ('danger', DANGER), ('cyber', ACCENT3)]:
             self.post_log_txt.tag_config(t, foreground=c)
-        self.post_log_txt.pack(fill='x', padx=10, pady=(2, 6))
+        self.post_log_txt.pack(fill='x', padx=12, pady=(0, 6))
         tk.Label(body,
-                 text='⚠ Không hoàn tác được — kiểm tra kỹ trước khi chạy.',
-                 bg=BG, fg=WARN, font=('Segoe UI', 8)
-                 ).pack(anchor='w', padx=10, pady=(0, 8))
+                 text='⚠ Khó hoàn tác — tick "Restore Point" để còn đường lùi nếu lỗi.',
+                 bg=BG, fg=WARN, font=(FONT, 9)
+                 ).pack(anchor='w', padx=12, pady=(0, 12))
         self._log_post_console(' Tick tweak rồi bấm "ÁP DỤT ĐÃ TICK" — hoặc '
                                'dùng 2 nút chạy riêng bên cạnh.', 'cyber')
 
@@ -660,15 +965,25 @@ class App:
         self._post_buttons('disabled')
         self._clear_post_console()
         self._update_post_progress(0)
+        # Đọc var ở MAIN thread rồi truyền string vào luồng nền (Tk không thread-safe)
+        rp_desc = None
+        if self.v_post_restorepoint.get():
+            rp_desc = 'Toolbox trước %d tweak' % len(picked)
         self._log_post_console('🚀 Áp dụng %d tweak theo thứ tự…' % len(picked),
                                'cyber')
-        threading.Thread(target=self._run_post_batch, args=(picked,),
+        threading.Thread(target=self._run_post_batch, args=(picked, rp_desc),
                          daemon=True).start()
 
-    def _run_post_batch(self, picked):
+    def _run_post_batch(self, picked, rp_desc=None):
         # finally: DÙ có exception không lường trước cũng phải trả nút —
         # nếu để thread chết thì tab kẹt disabled cho đến khi mở lại app (B1)
         try:
+            if rp_desc:
+                self._log_post_console(
+                    '🛟 Đang tạo Restore Point (có thể 30-60 giây)…', 'warn')
+                ok_rp, msg_rp = create_restore_point(rp_desc)
+                self._log_post_console(('✅ ' if ok_rp else '⚠️ ') + msg_rp,
+                                       'ok' if ok_rp else 'warn')
             n = len(picked)
             failed = []
             for i, t in enumerate(picked, 1):
@@ -703,6 +1018,7 @@ class App:
         self._post_running = False
         self._post_buttons('normal')
         self._update_post_progress(100)   # efi/wu không set progress — reset ở đây
+
 
     def _do_efi_hide(self):
         """Quét → liệt kê console → xác nhận 1 lần → ẩn tất cả (mountvol /D)."""
@@ -789,17 +1105,32 @@ class App:
     def _build_dl_tab(self):
         self.tab_dl_frame = tk.Frame(self.content, bg=BG)
         body = self._scroll_area(self.tab_dl_frame)
-        er = tk.Frame(body, bg=BG)
-        er.pack(fill='x', padx=10, pady=(10, 4))
-        tk.Label(er, text='Link (tự phân tích):', bg=BG, fg=TXT, font=('Segoe UI', 9, 'bold')).pack(side='left')
-        self.dl_entry = tk.Entry(er, textvariable=self.v_dl_url, bg=INPUT, fg=TXT, font=('Segoe UI', 9), relief='flat', bd=0, insertbackground=TXT)
-        self.dl_entry.pack(side='left', fill='x', expand=True, padx=6, ipady=3)
+        self._ui_header(body, 'Tải Nhạc & Video',
+                        'Dán link là tool tự phân tích. Hỗ trợ YouTube, TikTok, '
+                        'Facebook, Instagram, SoundCloud, ZingMP3, CapCut…')
+        # ── Ô nhập link: card trắng, viền rõ, focus sáng viền ──
+        link_card = self._ui_card(body)
+        tk.Label(link_card, text='LINK CẦN TẢI', bg=CARD, fg=MUTED,
+                 font=(FONT, 8, 'bold')).pack(anchor='w', pady=(0, 4))
+        row = tk.Frame(link_card, bg=CARD)
+        row.pack(fill='x')
+        wrap = tk.Frame(row, bg=INPUT_BORDER, padx=1, pady=1)
+        wrap.pack(side='left', fill='x', expand=True)
+        self.dl_entry = tk.Entry(wrap, textvariable=self.v_dl_url, bg='#FFFFFF',
+                                 fg=TXT, font=(FONT, 10), relief='flat', bd=0,
+                                 insertbackground=ACCENT, highlightthickness=0)
+        self.dl_entry.pack(fill='x', padx=1, ipady=5)
+        self._ui_bind_entry_focus(self.dl_entry, wrap)
+
         def paste_link():
             try:
                 self.v_dl_url.set(self.root.clipboard_get().strip())
-            except Exception as e:
+            except tk.TclError:
+                # Clipboard rỗng/không phải text → TclError. Chỉ bắt TclError:
+                # nuốt mọi Exception từng làm lỗi thật bị giấu (nút bấm không thấy gì)
                 return None
-        tk.Button(er, text='Dán', command=paste_link, bg=SEC, fg=ACCENT3, font=('Segoe UI', 9, 'bold'), relief='flat', cursor='hand2', highlightbackground=BORDER, highlightthickness=1, padx=6).pack(side='right')
+        self._ui_btn_secondary(row, 'Dán', paste_link).pack(side='left',
+                                                            padx=(8, 0))
         # Không còn nút 🔍 Phân tích: dán/nhập xong link là tool tự phân tích.
         # trace_add ở dưới debounce 700ms để không chạy theo từng phím, và URL đã
         # phân tích thành công thì không chạy lại.
@@ -807,11 +1138,13 @@ class App:
         self._dl_probe_job = None
         self._dl_probed_url = ''
         self.v_dl_url.trace_add('write', self._on_dl_url_changed)
-        opt_f = tk.Frame(body, bg=PANEL, padx=8, pady=6)
-        opt_f.pack(fill='x', padx=10, pady=4)
-        mr = tk.Frame(opt_f, bg=PANEL)
-        mr.pack(fill='x', pady=2)
-        tk.Label(mr, text='Định dạng tải:', bg=PANEL, fg=MUTED, font=('Segoe UI', 9)).pack(side='left')
+        # ── Card tùy chọn ──
+        opt_f = self._ui_card(body, title='TÙY CHỌN')
+        mr = tk.Frame(opt_f, bg=CARD)
+        mr.pack(fill='x', pady=(0, 6))
+        tk.Label(mr, text='Định dạng:', bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side='left')
+
         def on_mode_change():
             if self.v_dl_mode.get() == '1':
                 self.cb_fmt.pack(side='left', padx=10)
@@ -819,28 +1152,45 @@ class App:
             else:
                 self.cb_fmt.pack_forget()
                 self.cb_quality.pack(side='left', padx=10)
-        tk.Radiobutton(mr, text='Tải Nhạc', variable=self.v_dl_mode, value='1', command=on_mode_change, bg=PANEL, fg=TXT, selectcolor='#FFFFFF', activebackground=PANEL, activeforeground=TXT, font=('Segoe UI', 8, 'bold')).pack(side='left', padx=(10, 4))
-        tk.Radiobutton(mr, text='Tải Video', variable=self.v_dl_mode, value='2', command=on_mode_change, bg=PANEL, fg=TXT, selectcolor='#FFFFFF', activebackground=PANEL, activeforeground=TXT, font=('Segoe UI', 8, 'bold')).pack(side='left', padx=4)
-        cbr = tk.Frame(opt_f, bg=PANEL)
-        cbr.pack(fill='x', pady=2)
-        tk.Label(cbr, text='Cấu hình tùy chọn:', bg=PANEL, fg=MUTED, font=('Segoe UI', 9)).pack(side='left')
-        self.cb_fmt = ttk.Combobox(cbr, textvariable=self.v_dl_fmt, state='readonly', width=22)
+        tk.Radiobutton(mr, text='Tải Nhạc', variable=self.v_dl_mode, value='1',
+                       command=on_mode_change, bg=CARD, fg=TXT,
+                       selectcolor='#FFFFFF', activebackground=CARD,
+                       activeforeground=TXT, font=(FONT, 9, 'bold')).pack(
+                           side='left', padx=(10, 4))
+        tk.Radiobutton(mr, text='Tải Video', variable=self.v_dl_mode, value='2',
+                       command=on_mode_change, bg=CARD, fg=TXT,
+                       selectcolor='#FFFFFF', activebackground=CARD,
+                       activeforeground=TXT, font=(FONT, 9, 'bold')).pack(
+                           side='left', padx=4)
+        cbr = tk.Frame(opt_f, bg=CARD)
+        cbr.pack(fill='x')
+        tk.Label(cbr, text='Chất lượng:', bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side='left')
+        self.cb_fmt = ttk.Combobox(cbr, textvariable=self.v_dl_fmt,
+                                   state='readonly', width=24)
         self.cb_fmt['values'] = ('MP3 - 320 kbps (Tốt nhất)', 'MP3 - 192 kbps (Khuyên dùng)', 'FLAC (Chất lượng gốc)', 'WAV (Mặc định Microsoft)')
         self.cb_fmt.pack(side='left', padx=10)
-        self.cb_quality = ttk.Combobox(cbr, textvariable=self.v_dl_quality, state='readonly', width=22)
+        self.cb_quality = ttk.Combobox(cbr, textvariable=self.v_dl_quality,
+                                       state='readonly', width=24)
         self.cb_quality['values'] = ('Tự động (Cao nhất)', '4K (Ultra HD)', '2K (Quad HD)', '1080p (Full HD)', '720p (HD)', '480p (SD)')
+        # ── Hành động + tiến trình ──
         ap = tk.Frame(body, bg=BG)
-        ap.pack(fill='x', padx=10, pady=4)
-        self.btn_download = tk.Button(ap, text='Bắt đầu tải  📥', command=self._start_download_thread, bg=ACCENT, fg='white', font=('Segoe UI', 10, 'bold'), relief='flat', cursor='hand2')
-        self.btn_download.pack(side='left', fill='x', expand=True, ipady=3)
-        self.lbl_dl_percent = tk.Label(ap, text='0.0%', bg=BG, fg=ACCENT3, font=('Segoe UI', 8, 'bold'))
-        self.lbl_dl_percent.pack(side='right', padx=(8, 0))
-        self.dl_canvas = tk.Canvas(body, bg='#DBEAFE', height=8, highlightthickness=0)
-        self.dl_canvas.pack(fill='x', padx=10, pady=4)
-        self.dl_log_txt = st.ScrolledText(body, bg='#FFFFFF', fg=MUTED, font=('Courier New', 8), relief='flat', wrap='word', height=6)
+        ap.pack(fill='x', padx=12, pady=(2, 6))
+        self.btn_download = self._ui_btn_primary(ap, 'Bắt đầu tải',
+                                                 self._start_download_thread,
+                                                 icon='📥')
+        self.btn_download.pack(side='left')
+        self.lbl_dl_percent = tk.Label(ap, text='0.0%', bg=BG, fg=MUTED,
+                                       font=(FONT, 9, 'bold'))
+        self.lbl_dl_percent.pack(side='left', padx=10)
+        self.dl_canvas = tk.Canvas(body, bg=ACCENT_SOFT, height=8,
+                                   highlightthickness=0)
+        self.dl_canvas.pack(fill='x', padx=12, pady=(0, 8))
+        self.dl_log_txt = self._ui_log(body, height=8)
+        self.dl_log_txt.pack(fill='both', expand=True, padx=12, pady=(0, 12))
         for t, c in [('n', MUTED), ('ok', ACCENT2), ('warn', WARN), ('danger', DANGER), ('cyber', ACCENT3), ('purple', ACCENT)]:
             self.dl_log_txt.tag_config(t, foreground=c)
-        self.dl_log_txt.tag_config('bold', font=('Courier New', 8, 'bold'))
+        self.dl_log_txt.tag_config('bold', font=(FONT_MONO, 9, 'bold'))
         self._log_to_dl_console('⚡ HỆ THỐNG TẢI MULTIMEDIA ĐA NỀN TẢNG\nHỗ trợ: YouTube, TikTok, Facebook, Instagram, Twitter (X), SoundCloud, ZingMP3, NhacCuaTui, CapCut, Threads, Pinterest, Reddit, Twitch, Vimeo, Bilibili...\n', 'cyber')
     def _log_to_dl_console(self, text, tag='n'):
         if threading.current_thread() is not threading.main_thread():
@@ -862,7 +1212,7 @@ class App:
             fill_w = int(percent / 100.0 * w)
             self.dl_canvas.create_rectangle(0, 0, fill_w, h, fill=ACCENT3, outline='', tags='progress')
             self.lbl_dl_percent.config(text=f'{percent:.1f}%')
-        except Exception as e:
+        except Exception:
             return None
     def _start_download_thread(self):
         url = self.v_dl_url.get().strip()
@@ -900,7 +1250,15 @@ class App:
         if not os.path.exists(paths['yt_dlp']):
             self._log_to_dl_console('⚡ Không tìm thấy yt-dlp.exe. Đang tiến hành tải tự động...\n', 'warn')
             try:
-                urllib.request.urlretrieve('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe', paths['yt_dlp'])
+                # Lock + re-check: _start_silent_downloads cũng ghi đúng file này —
+                # 2 luồng cùng ghi = exe hỏng. Tải qua .part để file dở không bao giờ
+                # thành yt-dlp.exe (có timeout — không thì máy chủ treo là nút kẹt).
+                with _YTDLP_LOCK:
+                    if not os.path.exists(paths['yt_dlp']):
+                        os.makedirs(os.path.dirname(paths['yt_dlp']), exist_ok=True)
+                        _fetch_to_file(
+                            'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
+                            None, paths['yt_dlp'], None)
                 self._log_to_dl_console('✓ Cài đặt yt-dlp.exe thành công!\n', 'ok')
             except Exception as e:
                 self._log_to_dl_console(f'✗ Thất bại khi tải yt-dlp: {str(e)}\n Kiểm tra kết nối mạng!\n', 'danger')
@@ -946,6 +1304,7 @@ class App:
                 self._log_to_dl_console(
                     '⚠️ Chất lượng này dùng codec VP9 — nhớ xem bằng '
                     'Films & TV hoặc VLC, WMP chỉ phát được tiếng.\n', 'warn')
+        proc = None
         try:
             self._log_to_dl_console('▶ Đang thiết lập kết nối tới máy chủ...\n', 'n')
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, encoding='utf-8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -965,11 +1324,13 @@ class App:
             last_pct = 0.0
             last_log_step = -1
             err_line = ''
+            last_data_ts = time.time()
             while True:
                 drained = False
                 while line_queue:
                     drained = True
                     line = line_queue.popleft()
+                    last_data_ts = time.time()
 
                     if '[download]' in line and '%' in line:
                         pct, detail = parse_ytdlp_progress_line(line)
@@ -1010,6 +1371,12 @@ class App:
                 # (bỏ điều kiện cũ gây race → mất log cuối)
                 if proc.poll() is not None and reader_done.is_set() and not line_queue:
                     break
+                # Cháu mồ côi giữ pipe (reader_done không bao giờ set) → đừng treo nút
+                if proc.poll() is not None and not line_queue and \
+                        time.time() - last_data_ts > 5:
+                    self._log_to_dl_console(
+                        '\n⚠️ Quá trình kết thúc nhưng pipe chưa đóng — dừng chờ.\n', 'warn')
+                    break
                 if not drained:
                     time.sleep(0.05)
             reader_th.join(timeout=3)
@@ -1030,6 +1397,14 @@ class App:
             self._log_to_dl_console(f'\n❌ Có lỗi xảy ra: {str(e)}\n', 'danger')
             self._post(messagebox.showerror, "Lỗi", f"Có lỗi xảy ra:\n{str(e)}")
             self._download_finished(False)
+        finally:
+            # Không được để yt-dlp thành tiến trình mồ côi khi lỗi giữa chừng
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
 
     def _post(self, fn, *args, **kwargs):
         """Đưa callback về main loop một cách an toàn từ luồng nền.
@@ -1070,6 +1445,11 @@ class App:
                 pass
             self._dl_probe_job = None
         url = self.v_dl_url.get().strip()
+        if url != self._dl_probed_url:
+            # URL đổi → format map của URL cũ KHÔNG được dùng cho URL mới
+            # (format_id đa-site sẽ rơi "requested format not available")
+            self._dl_format_map = {}
+            self._dl_probed_url = ''
         if 'http://' not in url and 'https://' not in url:
             return
         self._dl_probe_job = self.root.after(700, self._auto_probe_now, url)
@@ -1106,14 +1486,16 @@ class App:
         def worker():
             try:
                 info = probe_video_info(url, paths['yt_dlp'])
+                # Phải nằm TRONG try: build_quality_options/int(dur) nổ mà ngoài try
+                # là luồng probe chết câm → console kẹt "Đang phân tích link..." không lỗi
+                options = build_quality_options(info)
+                title = info.get('title') or '(không có tiêu đề)'
+                uploader = info.get('uploader') or info.get('channel') or '?'
+                dur = info.get('duration')
+                dur_s = f'{int(dur) // 60}:{int(dur) % 60:02d}' if dur else '?'
             except Exception as e:
                 self._log_to_dl_console(f'✗ Không phân tích được link: {e}\n', 'danger')
                 return None
-            options = build_quality_options(info)
-            title = info.get('title') or '(không có tiêu đề)'
-            uploader = info.get('uploader') or info.get('channel') or '?'
-            dur = info.get('duration')
-            dur_s = f'{int(dur) // 60}:{int(dur) % 60:02d}' if dur else '?'
 
             def apply_ui():
                 # Link đổi giữa chừng → bỏ kết quả cũ, đừng ghi đè danh sách quality
@@ -1174,29 +1556,35 @@ class App:
         def install_psutil():
             try:
                 import psutil
+                _ = psutil
             except ImportError:
                 try:
-                    subprocess.run([sys.executable, "-m", "pip", "install", "psutil", "--quiet"], timeout=20, capture_output=True, creationflags=0x08000000 if os.name == 'nt' else 0)
+                    pip_install('psutil')
                 except Exception:
                     pass
         threading.Thread(target=install_psutil, daemon=True).start()
 
         self.tab_net_frame = tk.Frame(self.content, bg=BG)
         body = self._scroll_area(self.tab_net_frame)
-        
-        # Sub-tab bar
-        sub_bar = tk.Frame(body, bg=PANEL, height=34)
-        sub_bar.pack(fill='x')
-        sub_bar.pack_propagate(False)
+        self._ui_header(body, 'WiFi & Mạng',
+                        'Tối ưu kết nối (TCP, DNS, kiểm tra tốc độ) và xem lại mật '
+                        'khẩu WiFi đã lưu trên máy.')
 
-        self.btn_sub_net_optimize = tk.Button(sub_bar, text='🚀 Tối Ưu Mạng', bg=SEC, fg=TXT, font=('Segoe UI', 9, 'bold'), relief='flat', cursor='hand2', highlightbackground=BORDER, highlightthickness=1)
-        self.btn_sub_sub_optimize_pack = self.btn_sub_net_optimize.pack(side='left', fill='both', expand=True)
-
-        self.btn_sub_wifi_pw = tk.Button(sub_bar, text='🔑 Xem Mật Khẩu WiFi', bg=SEC, fg=TXT, font=('Segoe UI', 9, 'bold'), relief='flat', cursor='hand2', highlightbackground=BORDER, highlightthickness=1)
-        self.btn_sub_wifi_pw.pack(side='left', fill='both', expand=True)
-
-        # Divider
-        tk.Frame(body, bg=BORDER, height=1).pack(fill='x')
+        # Segmented control: chọn phân đoạn (pill nền xám, mục chọn nền trắng)
+        seg = tk.Frame(body, bg=SEC, padx=3, pady=3)
+        seg.pack(anchor='w', padx=12, pady=(0, 10))
+        self.btn_sub_net_optimize = tk.Button(
+            seg, text='🚀  Tối ưu mạng', bg=SEC, fg=MUTED,
+            activebackground=SEC, activeforeground=TXT,
+            font=(FONT, 9, 'bold'), relief='flat', cursor='hand2',
+            padx=14, pady=5, bd=0)
+        self.btn_sub_sub_optimize_pack = self.btn_sub_net_optimize.pack(side='left')
+        self.btn_sub_wifi_pw = tk.Button(
+            seg, text='🔑  Mật khẩu WiFi', bg=SEC, fg=MUTED,
+            activebackground=SEC, activeforeground=TXT,
+            font=(FONT, 9, 'bold'), relief='flat', cursor='hand2',
+            padx=14, pady=5, bd=0)
+        self.btn_sub_wifi_pw.pack(side='left', padx=(4, 0))
 
         # 2 content frames
         self.sub_net_optimize_frame = tk.Frame(body, bg=BG)
@@ -1205,43 +1593,43 @@ class App:
         def _switch_sub_net(sub_idx):
             self.sub_net_optimize_frame.pack_forget()
             self.sub_wifi_pw_frame.pack_forget()
-            self.btn_sub_net_optimize.config(bg=SEC, fg=TXT)
-            self.btn_sub_wifi_pw.config(bg=SEC, fg=TXT)
+            self.btn_sub_net_optimize.config(bg=SEC, fg=MUTED)
+            self.btn_sub_wifi_pw.config(bg=SEC, fg=MUTED)
             if sub_idx == 1:
-                self.btn_sub_net_optimize.config(bg='#DBEAFE', fg='#1D4ED8')
+                self.btn_sub_net_optimize.config(bg=CARD, fg=ACCENT_FG)
                 self.sub_net_optimize_frame.pack(fill='both', expand=True)
             elif sub_idx == 2:
-                self.btn_sub_wifi_pw.config(bg='#DBEAFE', fg='#1D4ED8')
+                self.btn_sub_wifi_pw.config(bg=CARD, fg=ACCENT_FG)
                 self.sub_wifi_pw_frame.pack(fill='both', expand=True)
 
         self.btn_sub_net_optimize.config(command=lambda: _switch_sub_net(1))
         self.btn_sub_wifi_pw.config(command=lambda: _switch_sub_net(2))
 
-        # Build Sub-tab 1: Tối Ưu Mạng (re-housed to self.sub_net_optimize_frame)
-        hdr = tk.Frame(self.sub_net_optimize_frame, bg=PANEL, height=40)
-        hdr.pack(fill='x', pady=(0, 10))
-        hdr.pack_propagate(False)
-        tk.Label(hdr, text='🚀 TỐI ƯU MẠNG TỰ ĐỘNG', bg=PANEL, fg=ACCENT, font=('Segoe UI', 12, 'bold')).pack(side='left', padx=15)
-        
-        main_f = tk.Frame(self.sub_net_optimize_frame, bg=BG, padx=15, pady=5)
+        # ── Phân đoạn 1: Tối ưu mạng ──
+        main_f = tk.Frame(self.sub_net_optimize_frame, bg=BG, padx=12, pady=4)
         main_f.pack(fill='both', expand=True)
-        
-        self.btn_opt_start = tk.Button(main_f, text='🚀 Bắt đầu tối ưu', command=self._start_net_optimization, bg=ACCENT, fg='white', font=('Segoe UI', 10, 'bold'), relief='flat', cursor='hand2')
-        self.btn_opt_start.pack(fill='x', pady=(0, 10), ipady=8)
-        
+
+        self.btn_opt_start = self._ui_btn_primary(
+            main_f, 'Bắt đầu tối ưu', self._start_net_optimization, icon='🚀')
+        self.btn_opt_start.pack(anchor='w', pady=(0, 8))
+        # DNS nhanh 1 nút — không cần chạy benchmark cả buổi
+        self.btn_opt_dns = self._ui_btn_secondary(
+            main_f, 'Đổi DNS nhanh (Cloudflare 1.1.1.1)',
+            self._apply_dns_preset, icon='⚡')
+        self.btn_opt_dns.pack(anchor='w', pady=(0, 10))
+
         prog_f = tk.Frame(main_f, bg=BG)
         prog_f.pack(fill='x', pady=(0, 10))
-        
-        self.lbl_opt_stage = tk.Label(prog_f, text='Trạng thái: Sẵn sàng tối ưu', bg=BG, fg=MUTED, font=('Segoe UI', 9, 'bold'))
+
+        self.lbl_opt_stage = tk.Label(prog_f, text='Trạng thái: Sẵn sàng tối ưu', bg=BG, fg=MUTED, font=(FONT, 9, 'bold'))
         self.lbl_opt_stage.pack(anchor='w', pady=(0, 4))
-        
-        self.opt_progress_canvas = tk.Canvas(prog_f, bg='#DBEAFE', height=14, highlightthickness=0)
+
+        self.opt_progress_canvas = tk.Canvas(prog_f, bg=ACCENT_SOFT, height=14, highlightthickness=0)
         self.opt_progress_canvas.pack(fill='x')
-        
-        log_lbl = tk.Label(main_f, text='Nhật ký tối ưu hóa mạng:', bg=BG, fg=MUTED, font=('Segoe UI', 9, 'bold'))
-        log_lbl.pack(anchor='w', pady=(5, 2))
-        
-        self.opt_log_txt = st.ScrolledText(main_f, bg=SEC, fg=TXT, insertbackground='black', font=('Consolas', 9), relief='flat', wrap='word')
+
+        tk.Label(main_f, text='Nhật ký tối ưu hóa mạng:', bg=BG, fg=MUTED, font=(FONT, 9, 'bold')).pack(anchor='w', pady=(5, 2))
+
+        self.opt_log_txt = self._ui_log(main_f, height=14)
         self.opt_log_txt.pack(fill='both', expand=True, pady=(0, 10))
         
         for tag, color in [
@@ -1272,21 +1660,20 @@ class App:
             background='#FFFFFF', foreground=TXT, fieldbackground='#FFFFFF',
             rowheight=26, font=('Segoe UI', 9))
         style.configure('Wifi.Treeview.Heading',
-            background=PANEL, foreground='#1D4ED8', font=('Segoe UI', 9, 'bold'))
-        style.map('Wifi.Treeview', background=[('selected', '#DBEAFE')], foreground=[('selected', '#1D4ED8')])
+            background=PANEL, foreground=ACCENT_FG, font=('Segoe UI', 9, 'bold'))
+        style.map('Wifi.Treeview', background=[('selected', ACCENT_SOFT)], foreground=[('selected', ACCENT_FG)])
         
-        main_f = tk.Frame(self.sub_wifi_pw_frame, bg=BG, padx=15, pady=10)
+        main_f = tk.Frame(self.sub_wifi_pw_frame, bg=BG, padx=12, pady=4)
         main_f.pack(fill='both', expand=True)
-        
+
         # Nút Quét WiFi
-        self.btn_wifi_scan = tk.Button(main_f, text='🔍 Quét WiFi', command=self._scan_wifi_thread, bg=ACCENT, fg='white', font=('Segoe UI', 10, 'bold'), relief='flat', cursor='hand2')
-        self.btn_wifi_scan.pack(fill='x', pady=(0, 10), ipady=8)
-        
-        # Divider
-        tk.Frame(main_f, bg=BORDER, height=1).pack(fill='x', pady=(0, 10))
-        
-        # Container cho Treeview và Scrollbar
-        tree_f = tk.Frame(main_f, bg=BG)
+        self.btn_wifi_scan = self._ui_btn_primary(
+            main_f, 'Quét WiFi', self._scan_wifi_thread, icon='🔍')
+        self.btn_wifi_scan.pack(anchor='w', pady=(0, 10))
+
+        # Container cho Treeview và Scrollbar (card trắng)
+        tree_f = tk.Frame(main_f, bg=CARD, highlightbackground=BORDER,
+                          highlightthickness=1)
         tree_f.pack(fill='both', expand=True, pady=(0, 10))
         
         self.wifi_tree = ttk.Treeview(tree_f, columns=('#', 'SSID', 'Password', 'Security'), show='headings', style='Wifi.Treeview')
@@ -1310,22 +1697,31 @@ class App:
         self.wifi_tree.bind('<Double-Button-1>', self._copy_selected_wifi_pw)
         
         # Xác nhận label
-        self.lbl_wifi_confirm = tk.Label(main_f, text='', bg=BG, fg='#16A34A', font=('Segoe UI', 9, 'bold'))
+        self.lbl_wifi_confirm = tk.Label(main_f, text='', bg=BG, fg=SUCCESS, font=(FONT, 9, 'bold'))
         self.lbl_wifi_confirm.pack(pady=(0, 5))
         
         # Footer buttons
         btn_f = tk.Frame(main_f, bg=BG)
         btn_f.pack(fill='x')
         
-        btn_copy = tk.Button(btn_f, text='📋 Sao chép mật khẩu đã chọn', command=self._copy_selected_wifi_pw, bg=SEC, fg=TXT, font=('Segoe UI', 9, 'bold'), relief='flat', cursor='hand2', highlightbackground=BORDER, highlightthickness=1)
-        btn_copy.pack(side='left', fill='x', expand=True, padx=(0, 5), ipady=6)
+        btn_copy = self._ui_btn_secondary(btn_f, 'Sao chép mật khẩu đã chọn',
+                                          self._copy_selected_wifi_pw, icon='📋')
+        btn_copy.pack(side='left', fill='x', expand=True, padx=(0, 5))
         
-        btn_export = tk.Button(btn_f, text='💾 Xuất ra file .txt', command=self._export_wifi_txt, bg=SEC, fg=TXT, font=('Segoe UI', 9, 'bold'), relief='flat', cursor='hand2', highlightbackground=BORDER, highlightthickness=1)
-        btn_export.pack(side='right', fill='x', expand=True, padx=(5, 0), ipady=6)
+        btn_export = self._ui_btn_secondary(btn_f, 'Xuất ra file .txt',
+                                            self._export_wifi_txt, icon='💾')
+        btn_export.pack(side='right', fill='x', expand=True, padx=(5, 0))
         
         self.wifi_results = []
 
     def _copy_selected_wifi_pw(self, event=None):
+        # Double-click vào header/rỗng → identify_row '' → KHÔNG được copy mật
+        # khẩu của selection cũ kèm toast "✅ Đã sao chép" giả
+        if event is not None:
+            row = self.wifi_tree.identify_row(event.y)
+            if not row:
+                return None
+            self.wifi_tree.selection_set(row)
         selected = self.wifi_tree.selection()
         if not selected:
             return None
@@ -1338,7 +1734,7 @@ class App:
             # Không gọi root.update() ở đây: re-entrancy giữa callback chuột có thể
             # dispatch tiếp event đang xếp hàng (double-click chạy 2 lần)
 
-            self.lbl_wifi_confirm.config(text="✅ Đã sao chép mật khẩu!", fg='#16A34A')
+            self.lbl_wifi_confirm.config(text="✅ Đã sao chép mật khẩu!", fg=SUCCESS)
             
             def clear_confirm():
                 try:
@@ -1356,6 +1752,7 @@ class App:
                 out = subprocess.run(
                     ['netsh', 'wlan', 'show', 'profiles'],
                     capture_output=True, text=True, timeout=10,
+                    encoding=locale.getpreferredencoding(False), errors='replace',
                     creationflags=0x08000000 if os.name == 'nt' else 0
                 ).stdout
             except Exception as e:
@@ -1369,6 +1766,7 @@ class App:
                     detail = subprocess.run(
                         ['netsh', 'wlan', 'show', 'profile', ssid, 'key=clear'],
                         capture_output=True, text=True, timeout=10,
+                        encoding=locale.getpreferredencoding(False), errors='replace',
                         creationflags=0x08000000 if os.name == 'nt' else 0
                     ).stdout
                     
@@ -1429,7 +1827,14 @@ class App:
         self.lbl_wifi_confirm.config(text="⌛ Đang đọc danh sách mạng lưu trên máy...", fg=MUTED)
         
         def worker():
-            results = self._scan_wifi_passwords()
+            # try/except: exception trong luồng quét từng làm thread chết câm →
+            # nút kẹt "⌛ Đang quét WiFi..." vĩnh viễn, không có thông báo lỗi
+            err_msg = None
+            try:
+                results = self._scan_wifi_passwords()
+            except Exception as e:
+                results = []
+                err_msg = str(e)
             self.wifi_results = results
             
             def update_ui():
@@ -1437,6 +1842,12 @@ class App:
                 for item in self.wifi_tree.get_children():
                     self.wifi_tree.delete(item)
                 
+                if err_msg:
+                    # Lỗi thật phải hiện ra — update_ui LUÔN chạy (kể cả khi
+                    # worker nổ) nên nút luôn được trả state='normal'
+                    self.lbl_wifi_confirm.config(
+                        text=f"⚠️ Lỗi quét WiFi: {err_msg}", fg=DANGER)
+                    return
                 if not results:
                     self.lbl_wifi_confirm.config(text="⚠️ Không tìm thấy WiFi nào hoặc cần chạy với quyền Admin.", fg=DANGER)
                     return
@@ -1444,7 +1855,7 @@ class App:
                 for idx, res in enumerate(results, 1):
                     self.wifi_tree.insert('', 'end', values=(idx, res['ssid'], res['password'], res['auth']))
                 
-                self.lbl_wifi_confirm.config(text=f"✅ Đã quét xong! Tìm thấy {len(results)} mạng WiFi.", fg='#16A34A')
+                self.lbl_wifi_confirm.config(text=f"✅ Đã quét xong! Tìm thấy {len(results)} mạng WiFi.", fg=SUCCESS)
                 
             self._post(update_ui)
             
@@ -1478,7 +1889,7 @@ class App:
                     f.write(f"{idx:<5} {res['ssid']:<30} {res['password']:<30} {res['auth']:<15}\n")
                 f.write("================================================================================\n")
             
-            self.lbl_wifi_confirm.config(text=f"✅ Đã xuất file thành công!", fg='#16A34A')
+            self.lbl_wifi_confirm.config(text="✅ Đã xuất file thành công!", fg=SUCCESS)
             
             def clear_confirm():
                 try:
@@ -1490,6 +1901,25 @@ class App:
             messagebox.showinfo("Thành công", f"Đã xuất dữ liệu ra file:\n{file_path}", parent=self.root)
         except Exception as e:
             messagebox.showerror("Lỗi", f"Không thể xuất file: {str(e)}", parent=self.root)
+
+    def _apply_dns_preset(self):
+        """1 nút: đổi DNS sang Cloudflare (DNS_PRESET) cho adapter đang kết nối."""
+        if getattr(self, '_opt_running', False):
+            self._opt_log("⚠️ Đang chạy tối ưu mạng — đợi xong rồi bấm DNS nhanh.\n",
+                          "warn")
+            return
+        self.btn_opt_dns.config(state='disabled')
+
+        def worker():
+            try:
+                ok, adapter, msg = set_dns_windows(*DNS_PRESET)
+                self._opt_log(('✅ ' if ok else '⚠️ ') + msg + '\n',
+                              'ok' if ok else 'danger')
+            except Exception as e:
+                self._opt_log('⚠️ Lỗi đổi DNS: %s\n' % e, 'danger')
+            finally:
+                self._post(self.btn_opt_dns.config, state='normal')
+        threading.Thread(target=worker, daemon=True).start()
 
     def _start_net_optimization(self):
         warning_msg = """⚠️ Lưu ý trước khi tối ưu:
@@ -1504,6 +1934,8 @@ class App:
 Bấm OK để tiếp tục."""
         messagebox.showinfo("Lưu ý trước khi tối ưu", warning_msg, parent=self.root)
         
+        self._opt_running = True   # chặn đóng app giữa chừng (tiến trình suspend vĩnh viễn)
+        self._opt_ok = False
         self.btn_opt_start.config(state='disabled', text='⌛ Đang tối ưu...')
         
         self.opt_log_txt.configure(state='normal')
@@ -1523,22 +1955,19 @@ Bấm OK để tiếp tục."""
         finally:
             # Chống "process bị đóng băng vĩnh viễn": nếu worker rớt sau khi đã
             # suspend mà trước khi resume, ở đây sẽ rescue nốt.
-            for pid in list(getattr(self, '_susp_rescue', ())):
-                try:
-                    import psutil as _psutil
-                    _psutil.Process(pid).resume()
-                    self._opt_log(f"▶️ Đã phục hồi (rescue) PID {pid}\n", "ok")
-                except Exception:
-                    pass
-                finally:
-                    self._susp_rescue.discard(pid)
-            self._post(lambda: self.btn_opt_start.config(state='normal', text='🚀 Bắt đầu tối ưu'))
-            self._post(lambda: self.lbl_opt_stage.config(text='Trạng thái: Hoàn tất tối ưu!'))
+            self._rescue_suspended(self._opt_log)
+            self._post(lambda: self.btn_opt_start.config(state='normal', text='Bắt đầu tối ưu  🚀'))
+            # Chỉ nói "Hoàn tất" khi worker đi tới tận cuối — trước đây lỗi giữa
+            # chừng vẫn in "Hoàn tất tối ưu!" ngay dòng dưới thông báo lỗi.
+            ok = getattr(self, '_opt_ok', False)
+            self._post(lambda: self.lbl_opt_stage.config(
+                text='Trạng thái: Hoàn tất tối ưu!' if ok
+                else 'Trạng thái: Dừng do lỗi — xem log bên dưới.'))
+            self._opt_running = False
 
     def _net_optimization_worker(self):
         import platform
         import subprocess
-        import sys
         import time
         import socket
         import re
@@ -1549,11 +1978,11 @@ Bấm OK để tiếp tục."""
         except ImportError:
             self._opt_log("⚡ Đang cài đặt thư viện psutil...\n", "warn")
             try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "psutil", "--quiet"], timeout=20, capture_output=True, creationflags=0x08000000 if os.name == 'nt' else 0)
+                pip_install('psutil')
                 import psutil
             except Exception as e:
                 self._opt_log(f"⚠️ Cài đặt psutil lỗi: {e}\n", "danger")
-                self._post(lambda: self.btn_opt_start.config(state='normal', text='🚀 Bắt đầu tối ưu'))
+                self._post(lambda: self.btn_opt_start.config(state='normal', text='Bắt đầu tối ưu  🚀'))
                 return
         
         system_os = platform.system()
@@ -1600,10 +2029,11 @@ Bấm OK để tiếp tục."""
         if importlib.util.find_spec('speedtest') is None:
             self._opt_log("⚡ Đang cài đặt speedtest-cli...\n", "warn")
             try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "speedtest-cli", "--quiet"], timeout=20, capture_output=True, creationflags=0x08000000 if os.name == 'nt' else 0)
+                pip_install('speedtest-cli')
             except Exception as e:
                 self._opt_log(f"⚠️ Cài đặt speedtest-cli thất bại: {e}\n", "danger")
         
+        baseline_ok = False
         before = {'download': 0.0, 'upload': 0.0, 'ping': 999.0}
         try:
             import speedtest
@@ -1614,6 +2044,7 @@ Bấm OK để tiếp tục."""
             upload = st.upload() / 1_000_000
             ping = st.results.ping
             before = {'download': download, 'upload': upload, 'ping': ping}
+            baseline_ok = True
             
             self._opt_log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n", "accent3")
             self._opt_log(f"📊 [TRƯỚC] Download: {download:.2f} Mbps\n", "header")
@@ -1708,18 +2139,24 @@ Bấm OK để tiếp tục."""
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=15, creationflags=0x08000000 if os.name == 'nt' else 0)
             out = r.stdout or ""
             match = re.search(r'(\d+)%\s*(?:loss|mất|packet loss)', out.lower())
+            match_paren = None
             if match:
                 loss_pct = float(match.group(1))
             else:
                 match_paren = re.search(r'\((\d+)%\s*(?:loss|lost|mất)?\)', out.lower())
                 if match_paren:
                     loss_pct = float(match_paren.group(1))
-            
-            if loss_pct > 2.0:
-                issues.append('packet_loss')
-                self._opt_log(f"⚠️ Packet loss: {loss_pct:.0f}% — có thể ảnh hưởng chất lượng kết nối\n", "danger")
+
+            if match or match_paren:
+                if loss_pct > 2.0:
+                    issues.append('packet_loss')
+                    self._opt_log(f"⚠️ Packet loss: {loss_pct:.0f}% — có thể ảnh hưởng chất lượng kết nối\n", "danger")
+                else:
+                    self._opt_log(f"🔍 Packet loss: {loss_pct:.0f}% (Packets OK)\n", "ok")
             else:
-                self._opt_log(f"🔍 Packet loss: {loss_pct:.0f}% (Packets OK)\n", "ok")
+                # ping không ra thống số (mất mạng / sai host) — ĐỪNG báo "Packets OK"
+                # như cũ: lỗi hệ thống bị biến thành mạng khỏe
+                self._opt_log("⚠️ Không đọc được thống kê ping — bỏ qua kiểm tra packet loss\n", "danger")
         except Exception as e:
             self._opt_log(f"⚠️ Lỗi chẩn đoán Packet Loss: {e}\n", "danger")
             
@@ -1792,7 +2229,7 @@ Bấm OK để tiếp tục."""
         deleted_wifi = []
         if system_os == 'Windows':
             try:
-                r_prof = subprocess.run(['netsh', 'wlan', 'show', 'profiles'], capture_output=True, text=True, timeout=15, creationflags=0x08000000 if os.name == 'nt' else 0)
+                r_prof = subprocess.run(['netsh', 'wlan', 'show', 'profiles'], capture_output=True, text=True, timeout=15, encoding=locale.getpreferredencoding(False), errors='replace', creationflags=0x08000000 if os.name == 'nt' else 0)
                 # Dùng chung regex với scanner (có biến thể tiếng Việt) — parser cũ
                 # chỉ khớp nhãn tiếng Anh → netsh locale VN tìm thấy 0 profile
                 profiles = [s.strip().strip('"').strip() for s in re.findall(
@@ -1800,7 +2237,7 @@ Bấm OK để tiếp tục."""
                 profiles = [p for p in profiles if p]
 
                 current_ssid = ""
-                r_int = subprocess.run(['netsh', 'wlan', 'show', 'interfaces'], capture_output=True, text=True, timeout=15, creationflags=0x08000000 if os.name == 'nt' else 0)
+                r_int = subprocess.run(['netsh', 'wlan', 'show', 'interfaces'], capture_output=True, text=True, timeout=15, encoding=locale.getpreferredencoding(False), errors='replace', creationflags=0x08000000 if os.name == 'nt' else 0)
                 for line in r_int.stdout.splitlines():
                     if 'ssid' in line.lower() and 'bssid' not in line.lower():
                         k, _, v = line.partition(':')
@@ -1988,21 +2425,15 @@ Bấm OK để tiếp tục."""
             except Exception:
                 pass
             
-            if current_dns_list:
-                servers_to_test.append((current_dns_list[0], 'DNS Hiện tại', current_dns_list[1] if len(current_dns_list) > 1 else ''))
+            current_ip = current_dns_list[0] if current_dns_list else None
+            # IP trùng server đã test → đừng đo lần 2 (2 entry cùng IP race theo noise)
+            if current_ip and current_ip not in {s[0] for s in servers_to_test}:
+                servers_to_test.append((current_ip, 'DNS Hiện tại', current_dns_list[1] if len(current_dns_list) > 1 else ''))
             
             dns_results = []
             for ip, name, backup in servers_to_test:
                 self._opt_log(f"  Đo tốc độ phản hồi: {ip} ({name})...\n", "info")
-                times = []
-                for _ in range(3):
-                    try:
-                        t0 = time.perf_counter()
-                        subprocess.run(['nslookup', 'google.com', ip], capture_output=True, text=True, timeout=15, creationflags=0x08000000 if os.name == 'nt' else 0)
-                        elapsed = (time.perf_counter() - t0) * 1000
-                        times.append(elapsed)
-                    except Exception:
-                        times.append(999.0)
+                times = [_nslookup_ms(ip) for _ in range(3)]
                 median_time = sorted(times)[1]
                 dns_results.append({'ip': ip, 'name': name, 'time': median_time, 'backup': backup})
             
@@ -2016,12 +2447,22 @@ Bấm OK để tiếp tục."""
             best_dns_ip = best['ip']
             best_dns_name = best['name']
             
-            current_dns_info = next((r for r in dns_results if r['name'] == 'DNS Hiện tại'), None)
-            is_current_dns_fastest = (best['name'] == 'DNS Hiện tại')
+            current_dns_info = next((r for r in dns_results if r['ip'] == current_ip), None) if current_ip else None
+            # So theo IP (không theo tên): IP trùng server đã test thì entry mang
+            # tên server — theo tên sẽ ra None/lanh canh sai
+            is_current_dns_fastest = bool(current_ip) and best['ip'] == current_ip
             
-            if not is_current_dns_fastest and current_dns_info:
-                diff_ms = current_dns_info['time'] - best['time']
-                msg = f"DNS hiện tại ({current_dns_info['ip']}) chậm hơn {best['name']} ({best['ip']}) {diff_ms:.1f}ms.\n"
+            if is_current_dns_fastest:
+                self._opt_log("✅ DNS hiện tại của hệ thống đã là nhanh nhất.\n", "ok")
+            else:
+                if current_dns_info:
+                    diff_ms = current_dns_info['time'] - best['time']
+                    msg = f"DNS hiện tại ({current_dns_info['ip']}) chậm hơn {best['name']} ({best['ip']}) {diff_ms:.1f}ms.\n"
+                else:
+                    # Không parse được DNS hiện tại → trước đây rơi nhánh
+                    # "đã là nhanh nhất" dù KHÔNG đo gì cả → người dùng bị lừa
+                    self._opt_log("⚠️ Không đọc được DNS hiện tại — số đo dưới đây là nhanh nhất trong các máy chủ đã test.\n", "warn")
+                    msg = "Không xác định được DNS hiện tại.\n"
                 msg += f"Đổi sang {best['ip']} để cải thiện tốc độ duyệt web?\n\n"
                 msg += "Lưu ý: Thay đổi này có thể hoàn tác trong Network Settings."
                 
@@ -2029,28 +2470,29 @@ Bấm OK để tiếp tục."""
                 if ans:
                     try:
                         if system_os == 'Windows':
-                            adapters = []
-                            rc_ad, ad_out, _ = _run_cmd(['netsh', 'interface', 'show', 'interface'], timeout=10)
-                            for line in ad_out.splitlines():
-                                parts = line.split()
-                                if len(parts) < 4:
-                                    continue
-                                # So khớp CỘT STATE (token chính xác) — check 'connected'
-                                # trong nguyên dòng trước đây khớp cả "Disconnected"
-                                cols = [w.lower() for w in parts[:2]]
-                                if 'connected' in cols or 'đã kết nối' in cols:
-                                    adapters.append(' '.join(parts[3:]))
+                            adapters = list_connected_adapters()
                             if not adapters:
                                 adapters = ['Wi-Fi', 'Ethernet']
-                            adapter = adapters[0]
-                            rc1, _, dns_err = _run_cmd(['netsh', 'interface', 'ip', 'set', 'dns', f'name="{adapter}"', 'static', best['ip']], timeout=15)
+                            rc1, dns_err = -1, ''
+                            # Thử tới khi set được adapter ĐANG kết nối — fallback
+                            # cứng trước đây set nhầm adapter rồi vẫn báo ✅
+                            for adapter in adapters:
+                                rc1, _, dns_err = _run_cmd(['netsh', 'interface', 'ip', 'set', 'dns', f'name="{adapter}"', 'static', best['ip']], timeout=15)
+                                if rc1 == 0:
+                                    break
                             if rc1 == 0:
+                                backup_ok = False
                                 if best['backup']:
                                     rc2, _, dns_err2 = _run_cmd(['netsh', 'interface', 'ip', 'add', 'dns', f'name="{adapter}"', best['backup'], 'index=2'], timeout=15)
+                                    backup_ok = rc2 == 0
                                     if rc2 != 0:
                                         self._opt_log(f"⚠️ Đã đổi DNS chính, nhưng thêm DNS phụ thất bại: {(dns_err2 or '').strip()}\n", "warn")
                                 changed_dns = True
-                                self._opt_log(f"✅ Đã đổi DNS → {best['ip']} ({best['name']}) + {best['backup'] or 'backup'} (backup)\n", "ok")
+                                # Chỉ nói "+ backup" khi backup THẬT SỰ đã được set
+                                msg_ok = f"✅ Đã đổi DNS → {best['ip']} ({best['name']})"
+                                if backup_ok:
+                                    msg_ok += f" + {best['backup']} (backup)"
+                                self._opt_log(msg_ok + "\n", "ok")
                             else:
                                 # returncode bị bỏ qua trước đây → báo thành công giả
                                 self._opt_log(f"⚠️ netsh đổi DNS thất bại trên adapter '{adapter}': {(dns_err or '').strip()}\n", "danger")
@@ -2069,8 +2511,6 @@ Bấm OK để tiếp tục."""
                         self._opt_log(f"⚠️ Lỗi cấu hình DNS: {e}\n", "danger")
                 else:
                     self._opt_log("ℹ️ Bỏ qua đổi DNS.\n", "info")
-            else:
-                self._opt_log("✅ DNS hiện tại của hệ thống đã là nhanh nhất.\n", "ok")
         else:
             self._opt_log("ℹ️ Tốc độ DNS ổn định, không cần tối ưu.\n", "info")
             
@@ -2101,9 +2541,10 @@ Bấm OK để tiếp tục."""
                 upload_after = st.upload() / 1_000_000
                 ping_after = st.results.ping
 
-                dl_pct = ((download_after - before['download']) / before['download'] * 100) if before['download'] > 0 else 0.0
-                ul_pct = ((upload_after - before['upload']) / before['upload'] * 100) if before['upload'] > 0 else 0.0
-                ping_pct = ((ping_after - before['ping']) / before['ping'] * 100) if before['ping'] > 0 else 0.0
+                if baseline_ok:
+                    dl_pct = ((download_after - before['download']) / before['download'] * 100) if before['download'] > 0 else 0.0
+                    ul_pct = ((upload_after - before['upload']) / before['upload'] * 100) if before['upload'] > 0 else 0.0
+                    ping_pct = ((ping_after - before['ping']) / before['ping'] * 100) if before['ping'] > 0 else 0.0
             except Exception as e:
                 self._opt_log(f"⚠️ Không đo được tốc độ SAU tối ưu: {e}\n", "danger")
 
@@ -2115,9 +2556,15 @@ Bấm OK để tiếp tục."""
             self._opt_log("📊 KẾT QUẢ TỐI ƯU\n", "header")
             self._opt_log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n", "accent3")
             self._opt_log(f"             {'TRƯỚC':<10} {'SAU':<10} {'THAY ĐỔI':<12}\n", "accent")
-            self._opt_log(f"Download:   {before['download']:.1f} Mbps  {download_after:.1f} Mbps  {dl_sign}{dl_pct:.1f}% {'✅' if dl_pct > 0 else '❌'}\n", "ok" if dl_pct > 0 else "info")
-            self._opt_log(f"Upload:     {before['upload']:.1f} Mbps  {upload_after:.1f} Mbps  {ul_sign}{ul_pct:.1f}% {'✅' if ul_pct > 0 else '❌'}\n", "ok" if ul_pct > 0 else "info")
-            self._opt_log(f"Ping:       {before['ping']:.0f} ms      {ping_after:.0f} ms      {ping_sign}{ping_pct:.1f}% {'✅' if ping_pct < 0 else '❌'}\n", "ok" if ping_pct < 0 else "info")
+            if baseline_ok:
+                self._opt_log(f"Download:   {before['download']:.1f} Mbps  {download_after:.1f} Mbps  {dl_sign}{dl_pct:.1f}% {'✅' if dl_pct > 0 else '❌'}\n", "ok" if dl_pct > 0 else "info")
+                self._opt_log(f"Upload:     {before['upload']:.1f} Mbps  {upload_after:.1f} Mbps  {ul_sign}{ul_pct:.1f}% {'✅' if ul_pct > 0 else '❌'}\n", "ok" if ul_pct > 0 else "info")
+                self._opt_log(f"Ping:       {before['ping']:.0f} ms      {ping_after:.0f} ms      {ping_sign}{ping_pct:.1f}% {'✅' if ping_pct < 0 else '❌'}\n", "ok" if ping_pct < 0 else "info")
+            else:
+                # Baseline đo lỗi → đừng in % trên số sentinel (0.0/999.0) với ❌ giả
+                self._opt_log(f"Download:   {'—':<11} {download_after:.1f} Mbps  (baseline lỗi)\n", "info")
+                self._opt_log(f"Upload:     {'—':<11} {upload_after:.1f} Mbps  (baseline lỗi)\n", "info")
+                self._opt_log(f"Ping:       {'—':<11} {ping_after:.0f} ms      (baseline lỗi)\n", "info")
             self._opt_log("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n", "accent3")
             
             self._opt_log("🎯 Các thay đổi đã thực hiện:\n", "accent")
@@ -2138,14 +2585,18 @@ Bấm OK để tiếp tục."""
             improved_dl = dl_pct >= 5.0
             improved_ul = ul_pct >= 5.0
             improved_ping = ping_pct <= -5.0
-            
-            if not (improved_dl or improved_ul or improved_ping):
+
+            if not baseline_ok:
+                self._opt_log("ℹ️ Không có số TRƯỚC → bỏ qua phân tích phần trăm (số SAU ở bảng trên).\n", "info")
+            elif not (improved_dl or improved_ul or improved_ping):
                 self._opt_log("ℹ️ Tốc độ thay đổi không đáng kể.\n", "info")
                 self._opt_log("   Vấn đề có thể nằm ở: phần cứng router, chất lượng đường truyền ISP,\n", "info")
                 self._opt_log("   hoặc vị trí Wi-Fi. Cân nhắc liên hệ nhà mạng hoặc đổi vị trí router.\n", "info")
                 
         except Exception as e:
             self._opt_log(f"⚠️ Lỗi phân tích kết quả verify: {e}\n", "danger")
+        # Đi tới tận đây = worker chạy hết mà không nổ → wrapper được báo "Hoàn tất"
+        self._opt_ok = True
 
     # ══════════════════════════════════════════════════════
     # TAB 5 — CÀI APP
@@ -2219,6 +2670,9 @@ Bấm OK để tiếp tục."""
     def _build_act_tab(self):
         self.tab_act_frame = tk.Frame(self.content, bg=BG)
         body = self._scroll_area(self.tab_act_frame)
+        self._ui_header(body, 'Kích Hoạt Windows & Office',
+                        'Kích hoạt bản quyền vĩnh viễn qua HWID / Ohook, hoặc tải '
+                        'bộ cài Office chính hãng từ Microsoft.')
         # Chỉ còn 1 nội dung là Kích Hoạt → bỏ hẳn thanh sub-tab
         # (đã xóa Auto Click / Ẩn App / Gỡ App)
         self.sub_frame_2 = tk.Frame(body, bg=BG)
@@ -2227,73 +2681,79 @@ Bấm OK để tiếp tục."""
 
     def _build_sub_activate(self):
         p = self.sub_frame_2
-        # Status cards
-        sc = tk.Frame(p, bg=PANEL, padx=10, pady=6)
-        sc.pack(fill='x', padx=8, pady=(8, 4))
-        wr = tk.Frame(sc, bg=PANEL)
+        # Trạng thái hiện tại (card trắng)
+        sc = tk.Frame(p, bg=CARD, padx=12, pady=8,
+                      highlightbackground=BORDER, highlightthickness=1)
+        sc.pack(fill='x', padx=12, pady=(0, 8))
+        wr = tk.Frame(sc, bg=CARD)
         wr.pack(fill='x', pady=2)
-        tk.Label(wr, text='🪟 Windows:', bg=PANEL, fg=TXT,
-            font=('Segoe UI', 9, 'bold')).pack(side='left')
+        tk.Label(wr, text='🪟 Windows:', bg=CARD, fg=TXT,
+            font=(FONT, 9, 'bold')).pack(side='left')
         self.lbl_win_status = tk.Label(wr, text='Đang kiểm tra...',
-            bg=PANEL, fg=MUTED, font=('Segoe UI', 8))
+            bg=CARD, fg=MUTED, font=(FONT, 9))
         self.lbl_win_status.pack(side='left', padx=8)
-        or_ = tk.Frame(sc, bg=PANEL)
+        or_ = tk.Frame(sc, bg=CARD)
         or_.pack(fill='x', pady=2)
-        tk.Label(or_, text='📦 Office:', bg=PANEL, fg=TXT,
-            font=('Segoe UI', 9, 'bold')).pack(side='left')
+        tk.Label(or_, text='📦 Office:', bg=CARD, fg=TXT,
+            font=(FONT, 9, 'bold')).pack(side='left')
         self.lbl_off_status = tk.Label(or_, text='Đang kiểm tra...',
-            bg=PANEL, fg=MUTED, font=('Segoe UI', 8))
+            bg=CARD, fg=MUTED, font=(FONT, 9))
         self.lbl_off_status.pack(side='left', padx=8)
-        # Action cards
-        def make_card(parent, label, btn_text, cmd, btn_color=ACCENT3, fg_color=BG):
-            card = tk.Frame(parent, bg=CARD, padx=8, pady=4,
+        # Card hành động: mô tả + nút vừa phải (không phải thanh full-width)
+        def make_card(parent, label, btn_text, cmd, btn_color=ACCENT3,
+                      fg_color='#FFFFFF'):
+            card = tk.Frame(parent, bg=CARD, padx=12, pady=8,
                             highlightbackground=BORDER, highlightthickness=1)
-            card.pack(fill='x', padx=8, pady=2)
+            card.pack(fill='x', padx=12, pady=(0, 6))
             tk.Label(card, text=label, bg=CARD, fg=MUTED,
-                font=('Segoe UI', 8)).pack(anchor='w')
+                font=(FONT, 9)).pack(anchor='w', pady=(0, 6))
             tk.Button(card, text=btn_text, command=cmd,
                 bg=btn_color, fg=fg_color,
-                font=('Segoe UI', 10, 'bold'),
-                relief='flat', cursor='hand2').pack(
-                fill='x', ipady=5, pady=2)
+                activebackground=ACCENT_DEEP, activeforeground='#FFFFFF',
+                font=(FONT, 10, 'bold'), relief='flat', cursor='hand2',
+                padx=16, pady=6, bd=0).pack(anchor='w')
         make_card(p, 'Kích hoạt bản quyền vĩnh viễn qua HWID',
-            '  KÍCH HOẠT WINDOWS  🚀',
-            self._activate_windows, ACCENT, 'white')
+            'Kích hoạt Windows  🚀',
+            self._activate_windows, ACCENT, '#FFFFFF')
         make_card(p, 'Kích hoạt Office 365/2019/2021/2024 qua Ohook',
-            '  KÍCH HOẠT OFFICE   🚀',
-            self._activate_office, ACCENT, 'white')
+            'Kích hoạt Office  🚀',
+            self._activate_office, ACCENT, '#FFFFFF')
         make_card(p, 'Kích hoạt đồng thời Windows + Office',
-            '  KÍCH HOẠT CẢ HAI  🚀',
-            self._activate_both, ACCENT, 'white')
+            'Kích hoạt cả hai  🚀',
+            self._activate_both, ACCENT, '#FFFFFF')
         # Office download — 1 nút mỗi bản, sinh từ OFFICE_SOURCES
-        dl_card = tk.Frame(p, bg=CARD, padx=8, pady=4,
+        dl_card = tk.Frame(p, bg=CARD, padx=12, pady=8,
                            highlightbackground=BORDER, highlightthickness=1)
-        dl_card.pack(fill='x', padx=8, pady=2)
+        dl_card.pack(fill='x', padx=12, pady=(0, 8))
+        tk.Label(dl_card, text='TẢI BỘ CÀI OFFICE CHÍNH HÃNG (MICROSOFT)',
+                 bg=CARD, fg=MUTED, font=(FONT, 8, 'bold')
+                 ).pack(anchor='w', pady=(0, 4))
         for _key, _src in self.OFFICE_SOURCES.items():
-            tk.Label(dl_card, text=_src['desc'], bg=CARD, fg=MUTED,
-                font=('Segoe UI', 8)).pack(anchor='w')
-            _btn = tk.Button(dl_card, text=_src['label'],
+            r = tk.Frame(dl_card, bg=CARD)
+            r.pack(fill='x', pady=(4, 0))
+            tk.Label(r, text=_src['desc'], bg=CARD, fg=MUTED,
+                font=(FONT, 8)).pack(anchor='w')
+            _btn = tk.Button(r, text=' '.join(_src['label'].split()),
                 command=lambda k=_key: self._download_office(k),
                 bg=SEC, fg=TXT,
-                font=('Segoe UI', 10, 'bold'),
-                relief='flat', cursor='hand2',
-                highlightbackground=BORDER, highlightthickness=1)
-            _btn.pack(fill='x', ipady=4, pady=(0, 4))
+                activebackground=BORDER, activeforeground=TXT,
+                font=(FONT, 9, 'bold'), relief='flat', cursor='hand2',
+                highlightbackground=INPUT_BORDER, highlightthickness=1,
+                padx=12, pady=4, bd=0)
+            _btn.pack(anchor='w')
             # Nút đầu tiên giữ vai trò cũ: _activate_office chỉnh màu nó khi chưa cài
             if not hasattr(self, 'btn_dl_office'):
                 self.btn_dl_office = _btn
         # Progress
-        self.act_canvas = tk.Canvas(p, bg='#DBEAFE', height=6,
+        self.act_canvas = tk.Canvas(p, bg=ACCENT_SOFT, height=6,
             highlightthickness=0)
-        self.act_canvas.pack(fill='x', padx=8, pady=2)
+        self.act_canvas.pack(fill='x', padx=12, pady=2)
         self.lbl_act_pct = tk.Label(p, text='',
-            bg=BG, fg=MUTED, font=('Segoe UI', 8))
-        self.lbl_act_pct.pack(anchor='e', padx=10)
+            bg=BG, fg=MUTED, font=(FONT, 9))
+        self.lbl_act_pct.pack(anchor='e', padx=12)
         # Log
-        self.act_log = st.ScrolledText(p, bg='#FFFFFF', fg=MUTED,
-            font=('Courier New', 8), relief='flat',
-            wrap='word', height=3)
-        self.act_log.pack(fill='x', padx=8, pady=(0, 6))
+        self.act_log = self._ui_log(p, height=6)
+        self.act_log.pack(fill='x', padx=12, pady=(0, 12))
         for t, c in [('n', MUTED), ('ok', ACCENT2),
                      ('warn', WARN), ('danger', DANGER),
                      ('cyber', ACCENT3)]:
@@ -2328,19 +2788,19 @@ Bấm OK để tiếp tục."""
             if rc == 0 and out.strip():
                 self._post(self.lbl_win_status.config,
                     {'text': '✅ Đã kích hoạt', 'fg': ACCENT2})
-            else:
+            elif rc == 0:
                 self._post(self.lbl_win_status.config,
                     {'text': '❌ Chưa kích hoạt', 'fg': DANGER})
+            else:
+                # rc != 0 (timeout, powershell lỗi) = KHÔNG KIỂM TRA ĐƯỢC,
+                # không phải "Chưa kích hoạt"
+                self._post(self.lbl_win_status.config,
+                    {'text': '⚠ Không kiểm tra được (thử lại)', 'fg': WARN})
         except Exception:
             self._post(self.lbl_win_status.config,
                 {'text': '⚠ Không kiểm tra được', 'fg': WARN})
         # Office
-        office_paths = [
-            r'C:\Program Files\Microsoft Office',
-            r'C:\Program Files (x86)\Microsoft Office',
-            r'C:\Program Files\Microsoft Office 15',
-        ]
-        off_found = any(os.path.exists(p) for p in office_paths)
+        off_found = any(os.path.exists(p) for p in OFFICE_PATHS)
         if off_found:
             self._post(self.lbl_off_status.config,
                 {'text': '✅ Đã cài Office', 'fg': ACCENT2})
@@ -2401,11 +2861,7 @@ Bấm OK để tiếp tục."""
         threading.Thread(
             target=self._run_mas, args=('/HWID',), daemon=True).start()
     def _activate_office(self):
-        office_paths = [
-            r'C:\Program Files\Microsoft Office',
-            r'C:\Program Files (x86)\Microsoft Office',
-        ]
-        if not any(os.path.exists(p) for p in office_paths):
+        if not any(os.path.exists(p) for p in OFFICE_PATHS):
             messagebox.showwarning('Chưa cài Office',
                 'Vui lòng cài Office trước!\nNhấn một trong các nút "TẢI OFFICE" bên dưới.',
                 parent=self.root)
@@ -2426,6 +2882,10 @@ Bấm OK để tiếp tục."""
             args=('/HWID /Ohook',), daemon=True).start()
     def _download_office(self, kind='hs2024'):
         """Tải bộ cài Office về Desktop — nguồn lấy từ OFFICE_SOURCES."""
+        if getattr(self, '_office_dl_running', False):
+            self._log_activ('⚠️ Đang có bộ cài Office đang tải — đợi xong rồi bấm lại.',
+                            'warn')
+            return
         src = self.OFFICE_SOURCES.get(kind) or self.OFFICE_SOURCES['hs2024']
         url = src['url']
         dest = os.path.join(os.path.expanduser('~'), 'Desktop', src['file'])
@@ -2443,15 +2903,19 @@ Bấm OK để tiếp tục."""
                 os.remove(dest)
             except OSError:
                 pass
+        self._office_dl_running = True
         self._log_activ(f'📥 Đang tải {src["name"]} về Desktop...', 'warn')
         self._update_act_progress(0)
         def worker():
             try:
-                def hook(count, block, total):
-                    if total > 0:
-                        pct = min(count * block * 100 // total, 99)
+                st = {'dl': 0}
+                def on_chunk(n, total):
+                    st['dl'] += n
+                    if total:
+                        pct = min(st['dl'] * 100 // total, 99)
                         self._post(self._update_act_progress, pct)
-                urllib.request.urlretrieve(url, dest, hook)
+                # atomic (.part → replace): tải dở không bao giờ thành file "đã có"
+                _fetch_to_file(url, None, dest, on_chunk)
                 self._post(self._update_act_progress, 100)
                 self._log_activ(
                     f'✅ Tải xong: {dest}', 'ok')
@@ -2463,7 +2927,10 @@ Bấm OK để tiếp tục."""
                                      'Tải xong! Mở bộ cài Office ngay?', parent=self.root):
                     os.startfile(dest)
             except Exception as e:
+                self._post(self._update_act_progress, 0)
                 self._log_activ(f'❌ Lỗi tải: {e}', 'danger')
+            finally:
+                self._office_dl_running = False
         threading.Thread(target=worker, daemon=True).start()
     def _track_mouse(self):
         def _loop():
@@ -2472,7 +2939,7 @@ Bấm OK để tiếp tục."""
                     if HAVE_WIN32:
                         x, y = win32api.GetCursorPos()
                         self._post(self.v_mouse.set, f'X:{x} Y:{y}')
-                except Exception as e:
+                except Exception:
                     pass
                 time.sleep(0.05)
         # Khởi động sau khi mainloop đã chạy (sau 300ms) — nếu start ngay trong
@@ -2484,18 +2951,29 @@ Bấm OK để tiếp tục."""
             if not os.path.exists(paths['yt_dlp']):
                 try:
                     os.makedirs(os.path.dirname(paths['yt_dlp']), exist_ok=True)
-                    urllib.request.urlretrieve(
-                        'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe', 
-                        paths['yt_dlp']
-                    )
-                except Exception as e:
+                    # Trong lock + re-check — không được đua với tab video (ghi
+                    # chung 1 path). Lỗi lúc startup không phá app, lần mở sau thử lại.
+                    with _YTDLP_LOCK:
+                        if not os.path.exists(paths['yt_dlp']):
+                            _fetch_to_file(
+                                'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe',
+                                None, paths['yt_dlp'], None)
+                except Exception:
                     pass
         threading.Thread(target=_worker, daemon=True).start()
     def _do_exit(self):
+        reason = self._close_blocked_reason()
+        if reason:
+            messagebox.showwarning(
+                'Đang chạy dở',
+                'Đang %s — hãy chờ hoàn tất rồi mới thoát.\n'
+                'Ép thoát lúc này để dở dang thao tác đang chạy.' % reason,
+                parent=self.root)
+            return
+        self._rescue_suspended()
         if hasattr(self, '_cleanup_temp'):
             self._cleanup_temp()
         self.root.destroy()
-        import os
         os._exit(0)
 
     def _cleanup_temp(self):
@@ -2503,20 +2981,23 @@ Bấm OK để tiếp tục."""
         if os.path.exists(tmp_root):
             try:
                 shutil.rmtree(tmp_root, ignore_errors=True)
-            except Exception as e:
+            except Exception:
                 pass
     def _footer(self):
-        foot = tk.Frame(self.root, bg=PANEL, height=22)
+        foot = tk.Frame(self.root, bg=PANEL, height=26)
         foot.pack(fill='x', side='bottom')
         foot.pack_propagate(False)
-        lbl_m = tk.Label(foot, textvariable=self.v_mouse, bg=PANEL, fg=MUTED, font=('Courier New', 8))
-        lbl_m.pack(side='left', padx=8)
+        tk.Frame(foot, bg=BORDER, height=1).pack(fill='x', side='top')
+        lbl_m = tk.Label(foot, textvariable=self.v_mouse, bg=PANEL, fg=FAINT,
+                         font=(FONT_MONO, 9))
+        lbl_m.pack(side='left', padx=10)
         f_inner = tk.Frame(foot, bg=PANEL)
-        f_inner.pack(side='right', padx=8)
-        lbl_by = tk.Label(f_inner, text='Build by ', bg=PANEL, fg=MUTED, font=('Segoe UI', 8, 'italic'))
-        lbl_by.pack(side='left')
-        self.lbl_vk = tk.Label(f_inner, text='Vũ Khuê', bg=PANEL, fg='#1D4ED8', font=('Segoe UI', 10, 'bold'))
-        self.lbl_vk.pack(side='left')
+        f_inner.pack(side='right', padx=10)
+        tk.Label(f_inner, text='Build by', bg=PANEL, fg=FAINT,
+                 font=(FONT, 9)).pack(side='left')
+        self.lbl_vk = tk.Label(f_inner, text='Vũ Khuê', bg=PANEL, fg=ACCENT_FG,
+                               font=(FONT, 10, 'bold'))
+        self.lbl_vk.pack(side='left', padx=(4, 0))
 # ── Tab Tải App: nguồn cài chính thức của 16 phần mềm (đã probe HEAD 200) ──
 # kind='direct' → url cố định của hãng
 # kind='github' → lấy file mới nhất từ GitHub API (repo hãng tự phát hành)
@@ -2624,22 +3105,56 @@ def apps_download_dir():
     return os.path.join(os.path.expanduser('~'), 'Desktop', 'Toolbox Apps')
 
 
-def _fetch_to_file(url, headers, dest, on_chunk):
-    """Tải streaming về dest. on_chunk(số_byte_vừa_đọc, tổng_byte_hoặc_None)."""
+_PIP_LOCK = threading.Lock()
+
+
+def pip_install(pkg, timeout=120):
+    """`pip install` có lock (2 luồng pip song song kẹt file lock của pip) +
+    timeout đủ lâu cho mạng chậm (20s từng làm cài psutil thất bại âm thầm)."""
+    with _PIP_LOCK:
+        subprocess.run([sys.executable, '-m', 'pip', 'install', pkg, '--quiet'],
+                       timeout=timeout, capture_output=True,
+                       creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+
+
+_YTDLP_LOCK = threading.Lock()   # startup + tab video không được cùng ghi yt-dlp.exe
+
+
+def _fetch_to_file(url, headers, dest, on_chunk=None, timeout=60):
+    """Tải streaming về dest QUA FILE .part rồi os.replace() — file dở không bao
+    giờ được ghi ra dest (dest cũ giữ nguyên nếu tải hỏng giữa chừng).
+
+    on_chunk(số_byte_vừa_đọc, tổng_byte_hoặc_None). Trả về số byte đã tải.
+    """
     req = urllib.request.Request(url, headers=headers or {'User-Agent': BROWSER_UA})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        raw = resp.headers.get('Content-Length')
-        total = int(raw) if raw and raw.isdigit() else None
-        n = 0
-        with open(dest, 'wb') as f:
-            while True:
-                chunk = resp.read(65536)
-                if not chunk:
-                    break
-                f.write(chunk)
-                n += len(chunk)
-                on_chunk(len(chunk), total)
-    return n
+    tmp = dest + '.part'
+    n = 0
+    total = None
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.headers.get('Content-Length')
+            total = int(raw) if raw and raw.isdigit() else None
+            with open(tmp, 'wb') as f:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    n += len(chunk)
+                    if on_chunk:
+                        on_chunk(len(chunk), total)
+        # Server cắt giữa chừng mà http.client không nổ → bắt bằng số byte
+        if total is not None and n != total:
+            raise IOError('Tải dở: %d/%d byte' % (n, total))
+        os.replace(tmp, dest)
+        return n
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def download_apps(apps, dest_dir, progress_cb=None, log_cb=None, fetch=None, resolve=None):
@@ -2708,6 +3223,25 @@ def download_apps(apps, dest_dir, progress_cb=None, log_cb=None, fetch=None, res
 
 # ── Tab "🛠 Sau cài Win": port từ WinCleanTool (F:\one.bat) ─────────────────
 # Mọi lệnh đi qua runner injectable được (rc, out) → test không đụng registry thật.
+def create_restore_point(desc='Toolbox', timeout=240):
+    """Tạo 1 System Restore Point (cần admin). Trả (ok, thông_điệp).
+
+    Windows giới hạn tần suất (≈1 lần/ngày) — lỗi rate-limit KHÔNG chặn batch,
+    chỉ báo để người dùng biết.
+    """
+    ps = ("Checkpoint-Computer -Description '%s' -RestorePointType "
+          "MODIFY_SETTINGS -ErrorAction Stop" % desc.replace("'", "''"))
+    rc, out = run_cmd(['powershell', '-NoProfile', '-Command', ps], timeout=timeout)
+    if rc == 0:
+        return True, 'Đã tạo Restore Point "%s".' % desc
+    msg = (out or '').strip()
+    low = msg.lower()
+    if 'limit' in low or 'frequen' in low or '0x80042316' in low:
+        return True, ('Windows giới hạn tần suất Restore Point (≈1 lần/ngày) — '
+                      'không tạo được ngay lúc này, KHÔNG chặn thao tác.')
+    return False, 'Tạo Restore Point thất bại: %s' % (msg or ('mã lỗi %s' % rc))
+
+
 POST_TWEAKS = [
     {'id': 'hiber', 'name': 'Tắt Hibernate & Fast Startup', 'default': True},
     {'id': 'efi', 'name': 'Ẩn phân vùng EFI/Recovery', 'default': True},
@@ -2734,8 +3268,10 @@ def _reg_add(path, name, typ, value):
 def run_cmd(argv, timeout=60):
     """Chạy lệnh ẩn cửa sổ, trả (returncode, output gộp stdout+stderr)."""
     try:
+        # Console Windows ghi ra pipe theo ANSI/OEM (không phải utf-8) — decode
+        # theo locale để ký tự không ASCII không bị mojibake/'?'
         r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
-                           encoding='utf-8', errors='replace',
+                           encoding=locale.getpreferredencoding(False), errors='replace',
                            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         return r.returncode, ((r.stdout or '') + (r.stderr or '')).strip()
     except subprocess.TimeoutExpired:
@@ -2931,44 +3467,52 @@ def get_toolbox_paths():
     try:
         base_path = sys._MEIPASS
     except Exception:
-        base_path = os.path.abspath(".")
+        base_path = exe_dir   # KHÔNG dùng CWD — chạy source từ cwd khác sẽ mất resources\aria2c.exe
     aria2c_bundled = os.path.join(base_path, 'resources', 'aria2c.exe')
     aria2c_path = aria2c_bundled if os.path.exists(aria2c_bundled) else os.path.join(lib_dir, 'aria2c.exe')
     
     ffmpeg_dir = os.path.join(lib_dir, 'ffmpeg')
     ffmpeg_exe = os.path.join(ffmpeg_dir, 'bin', 'ffmpeg.exe')
     return {'base_dir': exe_dir, 'yt_dlp': yt_dlp_path, 'aria2c': aria2c_path, 'ffmpeg_dir': ffmpeg_dir, 'ffmpeg_exe': ffmpeg_exe, 'output': output_dir}
+
+
 def get_platform_folder(url):
-    u = url.lower()
-    if 'youtube.com' in u or 'youtu.be' in u:
+    # So HOST (netloc) thay vì substring cả URL: 'x.com' in u từng gán max.com/
+    # fox.com vào thư mục 'Twitter', 'bili' gán cả sibilant.example.com
+    host = url.lower().split('//', 1)[-1].split('/', 1)[0].split('@')[-1].split(':')[0]
+
+    def is_(d):
+        return host == d or host.endswith('.' + d)
+
+    if is_('youtube.com') or is_('youtu.be'):
         return 'YouTube'
-    elif 'facebook.com' in u or 'fb.watch' in u:
+    elif is_('facebook.com') or is_('fb.watch'):
         return 'Facebook'
-    elif 'tiktok.com' in u:
+    elif is_('tiktok.com'):
         return 'TikTok'
-    elif 'instagram.com' in u:
+    elif is_('instagram.com'):
         return 'Instagram'
-    elif 'twitter.com' in u or 'x.com' in u:
+    elif is_('twitter.com') or is_('x.com'):
         return 'Twitter'
-    elif 'soundcloud.com' in u:
+    elif is_('soundcloud.com'):
         return 'SoundCloud'
-    elif 'zingmp3.vn' in u:
+    elif is_('zingmp3.vn'):
         return 'ZingMP3'
-    elif 'nhaccuatui.com' in u:
+    elif is_('nhaccuatui.com'):
         return 'NhacCuaTui'
-    elif 'capcut.com' in u:
+    elif is_('capcut.com'):
         return 'CapCut'
-    elif 'threads.net' in u:
+    elif is_('threads.net'):
         return 'Threads'
-    elif 'pinterest.com' in u or 'pin.it' in u:
+    elif is_('pinterest.com') or is_('pin.it'):
         return 'Pinterest'
-    elif 'reddit.com' in u:
+    elif is_('reddit.com'):
         return 'Reddit'
-    elif 'twitch.tv' in u:
+    elif is_('twitch.tv'):
         return 'Twitch'
-    elif 'vimeo.com' in u:
+    elif is_('vimeo.com'):
         return 'Vimeo'
-    elif 'bilibili.com' in u or 'bili' in u:
+    elif is_('bilibili.com'):
         return 'Bilibili'
     else:
         return 'Other'
@@ -3076,9 +3620,10 @@ def build_download_cmd(paths, url, output_template, mode, fmt_str, qual_str, has
         elif 'WAV' in fmt_str:
             audio_fmt, audio_q = 'wav', '0'
         elif '192' in fmt_str:
-            audio_fmt, audio_q = 'mp3', '5'
+            # VBR 5 ≈ 130kbps không giống nhãn "192 kbps" — yt-dlp nhận cả bitrate
+            audio_fmt, audio_q = 'mp3', '192K'
         else:
-            audio_fmt, audio_q = 'mp3', '0'
+            audio_fmt, audio_q = 'mp3', '320K'
         cmd += ['-x', '--audio-format', audio_fmt, '--audio-quality', audio_q]
         if audio_fmt in ('mp3', 'flac'):
             cmd += ['--embed-thumbnail', '--add-metadata']
@@ -3115,7 +3660,9 @@ def build_download_cmd(paths, url, output_template, mode, fmt_str, qual_str, has
 def parse_ytdlp_progress_line(line):
     line_s = line.strip()
     if '[download]' in line_s:
-        m = re.search('(\\d+(?:\\.\\d+)?)\\s*%', line_s)
+        # Chỉ đọc % đứng NGAY sau '[download]' — tên file "... 100% hot.mp4" trong
+        # dòng Destination trước đây làm progress nhảy 100% giữa chừng
+        m = re.search(r'\[download\]\s+(\d+(?:\.\d+)?)\s*%', line_s)
         pct = float(m.group(1)) if m else None
         detail = line_s.replace('[download]', '').strip()
         if len(detail) > 50:
@@ -3146,12 +3693,8 @@ def download_ffmpeg_auto_redirect(app, paths):
     # Gửi yêu cầu HEAD siêu nhẹ tới GitHub để kiểm tra ETag / ngày chỉnh sửa cuối cùng
     remote_etag = ""
     try:
-        import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
         req = urllib.request.Request(url, method='HEAD', headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-        with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             remote_etag = resp.headers.get('ETag', '').strip()
     except Exception as e:
         app._log_to_dl_console(f'⚠️ Không thể kết nối kiểm tra bản cập nhật FFmpeg: {str(e)}\n', 'warn')
@@ -3175,34 +3718,28 @@ def download_ffmpeg_auto_redirect(app, paths):
 
     zip_path = os.path.join(os.path.dirname(paths['ffmpeg_dir']), 'ffmpeg_temp.zip')
     try:
-        import ssl
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
         app._log_to_dl_console('  🌐 Đang kết nối tới server (timeout 120s)...\n', 'n')
-        with urllib.request.urlopen(req, timeout=120, context=ctx) as response:
-            total_size = int(response.headers.get('Content-Length', 0))
-            total_mb = total_size / 1024 / 1024 if total_size > 0 else 0
-            if total_mb > 0:
-                app._log_to_dl_console(f'  📦 Kích thước: {total_mb:.1f} MB — Bắt đầu tải...\n', 'n')
-            downloaded = 0
-            last_pct = -1
-            chunk_size = 131072
-            with open(zip_path, 'wb') as f:
-                while True:
-                    chunk = response.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total_size > 0:
-                        pct = int(downloaded / total_size * 100)
-                        if pct >= last_pct + 10:
-                            last_pct = pct
-                            mb_done = downloaded / 1024 / 1024
-                            app.root.after(0, lambda p=pct, m=mb_done, t=total_mb:
-                                app._log_to_dl_console(f'  ↳ {m:.1f}/{t:.1f} MB ({p}%)\n', 'n'))
+        # atomic (.part → replace) + verify số byte: zip dở không bao giờ tới tay
+        # giải nén. Progress ghi qua _log_to_dl_console (tự marshal) — KHÔNG
+        # root.after từ luồng tải (RuntimeError "main thread is not in main loop").
+        st = {'dl': 0, 'last_pct': -1, 'total_mb': 0.0, 'logged': False}
+
+        def _on_chunk(n, total):
+            st['dl'] += n
+            if total and not st['logged']:
+                st['logged'] = True
+                st['total_mb'] = total / 1024 / 1024
+                app._log_to_dl_console(
+                    f'  📦 Kích thước: {st["total_mb"]:.1f} MB — Bắt đầu tải...\n', 'n')
+            if total > 0:
+                pct = int(st['dl'] / total * 100)
+                if pct >= st['last_pct'] + 10:
+                    st['last_pct'] = pct
+                    app._log_to_dl_console(
+                        f'  ↳ {st["dl"] / 1048576:.1f}/{st["total_mb"]:.1f} MB ({pct}%)\n', 'n')
+
+        _fetch_to_file(url, {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'},
+                       zip_path, _on_chunk, timeout=120)
         app._log_to_dl_console('  ✓ Tải xong! Đang giải nén...\n', 'ok')
         os.makedirs(os.path.join(paths['ffmpeg_dir'], 'bin'), exist_ok=True)
         with zipfile.ZipFile(zip_path, 'r') as zip_ref:
@@ -3275,12 +3812,100 @@ DNS_SERVERS = {'Google': ('8.8.8.8', '8.8.4.4'), 'Cloudflare': ('1.1.1.1', '1.0.
 PING_TARGETS = [('Google DNS', '8.8.8.8'), ('Cloudflare DNS', '1.1.1.1'), ('Google Home', 'google.com'), ('Facebook Server', 'facebook.com')]
 def _run_cmd(args, timeout=25):
     try:
-        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, encoding='utf-8', errors='replace', creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, encoding=locale.getpreferredencoding(False), errors='replace', creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
         return (r.returncode, r.stdout, r.stderr)
     except subprocess.TimeoutExpired:
         return ((-1), '', 'Timeout')
     except Exception as e:
         return ((-1), '', str(e))
+def parse_connected_adapters(text):
+    """Đọc output `netsh interface show interface` → danh sách adapter ĐANG kết nối.
+
+    So CỘT State (tách 2+ khoảng trắng) — so token như cũ trúng "Disconnected" và
+    nhánh 'đã kết nối' (phrase vs token) không bao giờ khớp trên Windows tiếng Việt.
+    Fallback tokenize khi netsh không căn cột.
+    """
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith('---'):
+            continue
+        cols = re.split(r'\s{2,}', s)
+        if len(cols) >= 4:
+            state = cols[1].lower().strip()
+            name = ' '.join(cols[3:]).strip()
+        else:
+            toks = s.split()
+            if len(toks) < 4:
+                continue
+            state = toks[1].lower()
+            name = ' '.join(toks[3:]).strip()
+        if state in ('connected', 'đã kết nối') and name:
+            out.append(name)
+    return out
+
+
+def list_connected_adapters(timeout=10):
+    """Gọi netsh thật — decode theo locale + errors='replace': output netsh không
+    phải utf-8 (mojibake/UnicodeDecodeError làm chết parse)."""
+    try:
+        r = subprocess.run(['netsh', 'interface', 'show', 'interface'],
+                           capture_output=True, timeout=timeout,
+                           encoding=locale.getpreferredencoding(False),
+                           errors='replace',
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        text = (r.stdout or '') + (r.stderr or '')
+    except Exception:
+        return []
+    return parse_connected_adapters(text)
+
+
+def _nslookup_ms(ip, host='google.com', timeout=15):
+    """Đo 1 lần nslookup → ms. Server chết/từ chối → 999.0.
+
+    Trước đây returncode bị bỏ qua: server chết trả lời trong vài ms → "thắng"
+    benchmark → đề xuất đổi sang DNS hỏng.
+    """
+    fail_markers = ('**', 'timed out', 'timed-out', "can't find",
+                    'no servers could be reached', 'non-existent domain')
+    try:
+        t0 = time.perf_counter()
+        r = subprocess.run(['nslookup', host, ip], capture_output=True,
+                           timeout=timeout,
+                           encoding=locale.getpreferredencoding(False),
+                           errors='replace',
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        out = ((r.stdout or '') + (r.stderr or '')).lower()
+        if r.returncode != 0 or any(m in out for m in fail_markers):
+            return 999.0
+        return (time.perf_counter() - t0) * 1000
+    except Exception:
+        return 999.0
+
+
+DNS_PRESET = ('1.1.1.1', '1.0.0.1')   # Cloudflare — nút "Đổi DNS nhanh"
+
+
+def set_dns_windows(ip, backup=None):
+    """Đổi DNS tĩnh cho adapter ĐANG kết nối. Trả (ok, adapter, thông_điệp)."""
+    adapters = list_connected_adapters() or ['Wi-Fi', 'Ethernet']
+    adapter, rc, err = None, -1, ''
+    for a in adapters:
+        rc, _, err = _run_cmd(['netsh', 'interface', 'ip', 'set', 'dns',
+                               'name="%s"' % a, 'static', ip], timeout=15)
+        if rc == 0:
+            adapter = a
+            break
+    if rc != 0:
+        return False, None, 'netsh đổi DNS thất bại: %s' % (err or '').strip()
+    msg = 'Đã đổi DNS → %s' % ip
+    if backup:
+        rc2, _, _ = _run_cmd(['netsh', 'interface', 'ip', 'add', 'dns',
+                              'name="%s"' % adapter, backup, 'index=2'], timeout=15)
+        msg += ' + %s' % backup if rc2 == 0 else ' (thêm backup %s thất bại)' % backup
+    return True, adapter, msg
+
+
 def _parse_ping_output(stdout):
     """Parse Windows ping output, return (times_list, loss_pct)"""
     times = []
@@ -3352,7 +3977,7 @@ def smart_scan_engine(app):
         if times:
             print(f'    → Trung bình: {avg_t}ms | Mất gói: {loss}%')
         else:
-            print(f'    → Không phản hồi (timeout/firewall)')
+            print('    → Không phản hồi (timeout/firewall)')
     print('\033[38;2;0;255;204m✓ Đã hoàn thành đo Ping.\033[0m')
     print('\n\033[38;2;100;200;255m🤖 Bước 3: Benchmark hiệu năng DNS Servers...\033[0m')
     dns_results = []
@@ -3361,7 +3986,7 @@ def smart_scan_engine(app):
         try:
             dns_ms = round(_query_dns(primary), 2)
             ok = (dns_ms < 999.0)
-        except Exception as e:
+        except Exception:
             dns_ms = 999.0
             ok = False
         dns_results.append((name, primary, dns_ms, ok))
@@ -3400,7 +4025,6 @@ def smart_scan_engine(app):
             print('    [✓] Đã cấu hình tham số hệ thống.')
         elif action_key == 'set_dns':
             target_ip = r[2]
-            sec_ip = r[3]
             chosen_adapter = adapters[0]
             _run_cmd(['netsh', 'interface', 'ip', 'set', 'dns', f'name="{chosen_adapter}"', 'static', target_ip])
             print('    [✓] Đã cấu hình DNS.')
@@ -3477,7 +4101,7 @@ def dns_benchmark_engine(app):
                 if dns_ms < 999.0:
                     t_sum += dns_ms
                     success_runs += 1
-            except Exception as e:
+            except Exception:
                 pass
         if success_runs > 0:
             avg_dns = round(t_sum / success_runs, 2)
@@ -3544,14 +4168,25 @@ if __name__ == '__main__':
             )
             _r.destroy()
             if answer:
-                # Khởi động lại với quyền runas (UAC popup)
-                ctypes.windll.shell32.ShellExecuteW(
+                # Khởi động lại với quyền runas (UAC popup).
+                # list2cmdline: quote đúng chuỗi có space/quote (join "..." cũ vỡ
+                # khi argv có dấu " hoặc kết thúc bằng \). Trỏ lpDirectory về
+                # thư mục chứa app — chạy source từ cwd khác không mất đường dẫn.
+                args = list(sys.argv)
+                if not getattr(sys, 'frozen', False) and args:
+                    args[0] = os.path.abspath(args[0])
+                workdir = os.path.dirname(os.path.abspath(args[0])) if args else None
+                ret = ctypes.windll.shell32.ShellExecuteW(
                     None, 'runas',
                     sys.executable,
-                    ' '.join(f'"{a}"' for a in sys.argv),
-                    None, 1
+                    subprocess.list2cmdline(args),
+                    workdir, 1
                 )
-                sys.exit(0)
+                # ret <= 32 (người dùng TỪ CHỐI UAC — ERROR_CANCELLED=1223):
+                # trước đây vẫn sys.exit(0) → app biến mất im lặng không lời giải
+                # thích. Rơi xuống chạy thường như chọn "No".
+                if ret and int(ret) > 32:
+                    sys.exit(0)
     root = tk.Tk()
     App(root)
     root.mainloop()
