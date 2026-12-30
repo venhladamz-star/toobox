@@ -1,78 +1,111 @@
-# Toolbox Rust UI — Design contract
+# Toolbox Rust UI — Design contract (v3.0.0)
 
-Nguồn: `ui-ux-pro-max --design-system "desktop utility toolbox light clean colorful"`
-→ **Swiss Minimalism**, palette **"Knowledge blue + link purple + clean white"**.
-Skill đã dùng: `design-router` → `ui-ux-pro-max` (direction + tokens) → `design-system` (token layers/states).
+Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
+Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 ## Brief
 
-- **Goal:** thay UI Tkinter bằng frontend Rust native (iced 0.14) sạch, sáng, chuyên nghiệp; Python vẫn là engine.
-- **Audience:** sinh viên / người dùng Windows phổ thông, cần thao tác nhanh 5 việc: tải media, tải app, kích hoạt, tinh chỉnh sau cài Win, đăng ký học VNU.
-- **One action:** chọn tab ở sidebar → làm đúng 1 việc ở cột trái → theo dõi kết quả ở panel "Trạng thái / Nhật ký" bên phải.
-- **Must have:** 5 tab đầy đủ chức năng, tiến độ + log thật, trạng thái Windows/Office thật, xác nhận admin rõ ràng.
-- **Must avoid:** gradient rực rỡ kiểu toy, nhiều màu ngẫu nhiên theo tab, chữ mờ dưới 4.5:1.
-- **References:** Linear / Stripe light dashboard (nền sáng, 1 khối màu đậm làm neo thị giác, card trắng viền mảnh).
-- **Approver:** chủ dự án (user).
+- **Goal:** frontend Rust native (iced 0.14) sạch, sáng, chuyên nghiệp; Python là engine duy nhất.
+- **Audience:** sinh viên / người dùng Windows phổ thông, thao tác nhanh 5 việc: tải media, tải app,
+  kích hoạt, tinh chỉnh sau cài Win, đăng ký học VNU.
+- **One action:** chọn tab ở sidebar → làm đúng 1 việc ở cột trái → theo dõi Trạng thái / Nhật ký bên phải.
+- **Must have:** 5 tab đầy đủ chức năng, tiến độ + log thật, trạng thái Windows/Office thật, xác nhận
+  thao tác nguy hiểm rõ ràng, phím tắt + bảng lệnh, drawer Cài đặt, giảm chuyển động.
+- **Must avoid:** nhiều màu theo tab, chữ dưới 4.5:1, card lồng card, viền thừa, animation không tôn
+  trọng “Giảm chuyển động”, chữ nhấp nháy do reset state khi overlay đổi slot.
+- **References:** Linear (sidebar tối/dịu hơn nội dung, pill gọn), Raycast (command bar `Ctrl+K`,
+  settings dạng panel, toast góc dưới), Stripe (card phẳng, nhịp 4/8px).
 
-## Tokens (primitive → semantic)
+## Tokens (main.rs, `pal()` light/dark)
 
-| Semantic | Hex | Dùng cho |
-|---|---|---|
-| `bg` | `#F8FAFC` → `#EFF6FF` | nền chính (gradient rất nhẹ) |
-| `surface` / `card` | `#FFFFFF` | sidebar, card |
-| `muted` | `#E9EEF5` | track progress, nền phụ |
-| `field` | `#F8FAFC` | input, row, inner card |
-| `border` | `#DBEAFE` | viền card, divider (xanh nhạt) |
-| `border-strong` | `#93C5FD` | viền focus/hover (blue-300) |
-| `control-border` | `#7D8FA3` | viền input/checkbox/secondary button (≥3:1 trên trắng) |
-| `ink` | `#0F172A` | chữ chính (17:1 trên trắng) |
-| `muted-fg` | `#475569` | chữ phụ (7.4:1) |
-| `dim` | `#64748B` | metadata nhỏ (4.8:1) |
-| `primary` | `#1E3A8A` | heading, nav active, hero navy |
-| `secondary` | `#3B82F6` | accent xanh, progress bar |
-| `accent / CTA` | `#7C3AED` | nút primary, pill đang chọn (trắng trên tím 5.9:1) |
-| `accent-hover` | `#6D28D9` | hover CTA |
-| `success` | `#047857` | trạng thái đã kích hoạt / log ✓ |
-| `warn` | `#B45309` | chưa kiểm tra / cảnh báo |
-| `danger` | `#DC2626` | lỗi, chưa kích hoạt |
-
-Hero header: gradient `#1E3A8A → #302E82`, chữ trắng, chip trắng mờ 12%.
-Không còn màu riêng cho từng tab; mọi tab dùng chung hệ token ở trên.
+| Semantic | Light | Dark | Dùng cho |
+|---|---|---|---|
+| `bg_top → bg_bottom` | `#F8FAFC → #EFF6FF` | `#0B0E18 → #111420` | nền chính |
+| `sidebar` | `#F3F6FB` | `#090B15` | thanh bên (dịu hơn card) |
+| `card` | `#FFFFFF` | `#121724` | card nội dung |
+| `card_hi` | `#E9EEF5` | `#1E2737` | track progress, badge |
+| `input` | `#F8FAFC` | `#0B0F1A` | input, panel phụ không viền |
+| `border / border_strong` | `#DBEAFE / #93C5FD` | trắng alpha 0.20 / 0.42 | viền mảnh, focus/hover |
+| `input_border` | `#7D8FA3` | trắng alpha 0.60 | viền input/checkbox/secondary (≥3:1) |
+| `text / muted / dim` | `#0F172A / #475569 / #64748B` | `#F8FAFC / #CBD5E1 / #94A3B8` | chữ chính / phụ / metadata (≥4.5:1 trên card) |
+| `primary` | `#1E3A8A` | `#93C5FD` | heading, nav active, link |
+| `accent` | `#3B82F6` | `#60A5FA` | focus, progress, chip bản mới |
+| `violet / violet_deep` | `#7C3AED / #6D28D9` | `#7D4CE6 / #6D28D9` | nút primary/CTA |
+| `success / warn / danger` | `#047857 / #B45309 / #DC2626` | `#4ADE80 / #FBBF24 / #F87171` | trạng thái, log, cảnh báo |
 
 ## Typography & spacing
 
-- Font hệ thống (ưu tiên Outfit / Work Sans nếu bundle sau); heading 25–26 bold, card title 14–15 bold,
-  eyebrow 10 uppercase bold, body 12–13, log 12 line-height 1.4.
-- Padding: main 18–22, card 20, inner row [9, 11], gap cột 14–16; radius card 14, control 8–10, pill 9.
+- Font hệ thống (Segoe UI trên Windows); heading tab 20–21 bold, card title (label) 11 uppercase bold,
+  body 12–13, metadata 11, gợi ý nhỏ 10–11.
+- Nhịp 4px: main padding `[16, 22]`, card padding `18`, cột cách `16`, cụm trong card cách `10–14`,
+  khoảng cách giữa hàng list `2–4`; radius card 14, panel phụ/drawer 10–14, control 9, pill 99.
+- Panel phụ dùng nền `input` **không viền**; hàng hành động/checkbox phẳng, không box từng dòng.
+
+## Layout (cửa sổ 980×620 tối thiểu; mặc định ~1160×675)
+
+- **Sidebar** rộng 232px (thu gọn 76px, spring `iced_anim` 240ms): logo + tên + version + nút thu gọn;
+  pill điều hướng 01–05 (active nền `hover_blue`, badge nhẹ, không viền); footer 2 hàng nút
+  (Giao diện/Cài đặt · Cập nhật/Ẩn tray) + gợi ý `Ctrl+K`/`Ctrl+B`. Bản thu gọn: badge 01–05 +
+  nút chữ ngắn Lệnh/Tối/Sáng/Cài/Ẩn.
+- **Header:** tiêu đề tab 21 bold + mô tả 11; bên phải chỉ chip trạng thái (Backend, quyền, bản mới)
+  và nút Chạy Admin khi chưa elevated.
+- **Nội dung:** 2 cột `8:4` (trái cuộn, phải card Trạng thái + Nhật ký cao Fill). Tab Sau Cài Win:
+  card **Tối ưu an toàn** (1 nút + Hoàn tác + checkbox Restore Point + ghi chú 23 mục 2 cột gọn)
+  và card **Công cụ** (hàng phẳng + Điểm khôi phục). Tab Tải Nhạc/Video: ghi chú & thuật ngữ **ẩn
+  mặc định**, nút “Ghi chú & thuật ngữ (5 mục)” ngay dưới card nguồn tải.
+- **Overlay (stack 4 slot cố định `[base, settings, toast, palette]`):**
+  - **Cài đặt:** drawer phải 380px, backdrop mờ 32%, đóng bằng nút / `Esc` / click nền.
+  - **Toast:** stack góc dưới-phải, trượt vào 220ms, tự ẩn 4.2s, tối đa 4, nút ✕.
+  - **Bảng lệnh `Ctrl+K`:** overlay giữa 560px, mở bằng spring, tự focus input, lọc không dấu tiếng
+    Việt, `↑/↓` chọn, `Enter` chạy, `Esc` đóng; slot cố định để không mất focus khi toast ẩn/hiện.
+  - **Skeleton:** shimmer khi backend chưa ping xong (`boot_ready = false`), tự tắt khi xong.
+
+## Motion tokens
+
+| Token | Giá trị | Dùng cho |
+|---|---|---|
+| `MOTION_FAST_MS` | 120ms | hover/press nút (spring `iced_anim::widget::button`) |
+| `MOTION_BASE_MS` | 180ms | crossfade + trượt tab (ease-out cubic, 10px) |
+| `MOTION_SLOW_MS` | 260ms | spring mở bảng lệnh (damping ~0.85) |
+| sidebar spring | 240ms, damping 0.92 | thu gọn/mở rộng 232 ↔ 76px |
+| toast | 220ms vào / 350ms mờ cuối | trượt từ phải 46px |
+| skeleleton | sin 5.5 rad/s | nhịp sáng tối thanh placeholder |
+
+- `Giảm chuyển động` (Cài đặt, lưu `settings.json`) → mọi mode chuyển `Motion::INSTANT`, iced_anim
+  `disabled(true)`, crossfade t = 1 tức thì.
+- Không animation chạy khi nghỉ: subscription `motion_tick` chỉ bật khi skeleton/toast/focus chờ,
+  `watch` chỉ bật khi `tray_close = true`, `tick` chỉ khi đang bận.
 
 ## Component states
 
 | Component | Default | Hover | Pressed | Disabled |
 |---|---|---|---|---|
-| Primary button | bg `#7C3AED`, trắng | `#6D28D9` | tối hơn 15% | `#E9EEF5`, chữ trắng |
-| Secondary button | bg `#F1F5F9`, viền `#7D8FA3`, chữ `#1E3A8A` | bg `#EFF6FF`, viền `#3B82F6` | bg `#DBEAFE`, viền `#1E3A8A` | `#E9EEF5` |
-| Pill chọn | bg `#7C3AED`, trắng | — | — | — |
-| Pill chưa chọn | trắng, viền `#DBEAFE` | bg `#EFF6FF`, viền `#93C5FD` | — | — |
-| Input | bg `#F8FAFC`, viền `#7D8FA3` | — | focus: bg trắng, viền `#3B82F6` 1.5px | — |
-| Checkbox | trắng, viền `#7D8FA3` | bg `#EFF6FF`, viền `#3B82F6` | checked: `#1E3A8A`, icon trắng | — |
-| Nav item | trong suốt, chữ `#475569` | bg `#F1F5F9` | active: bg `#EFF6FF`, viền `#93C5FD`, chữ `#1E3A8A` | — |
+| Primary | bg `violet`, trắng | `violet_deep` | tối hơn 15% | `card_hi` |
+| Secondary (nhỏ) | bg `hover_neutral`, viền `input_border`, chữ `primary` | bg `hover_blue`, viền `accent` | bg `border` | `card_hi` |
+| Pill chọn | bg `violet`, trắng | — | — | — |
+| Pill chưa chọn | bg `card`, viền `border` | bg `hover_blue`, viền `border_strong` | — | — |
+| Nav item | trong suốt, chữ `muted` | bg `hover_neutral` | active: bg `hover_blue`, chữ `primary` bold, không viền |
+| Input | bg `input`, viền `input_border` | — | focus: bg `card`, viền `accent` 1.5px | — |
+| Checkbox | bg `card`, viền `input_border` | bg `hover_blue`, viền `accent` | checked: bg `primary` | — |
+| Palette item | trong suốt | bg `hover_neutral` | chọn: bg `hover_blue`, viền `border_strong` | — |
 
-Trạng thái không chỉ dựa vào màu: có dot + nhãn chữ ("Đã kích hoạt" / "Chưa kích hoạt" / "Không kiểm tra được").
+Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Layout
+## Phím tắt (hiển thị trong drawer Cài đặt + gợi ý sidebar)
 
-Sidebar cố định 232px (logo + 5 nav + card ENGINE) | main: hero header (navy, tiêu đề + chips) |
-2 cột: trái `FillPortion(8)` scrollable (card nội dung), phải `FillPortion(4)` card Trạng thái + Nhật ký.
-Cửa sổ mặc định 1160×675 logical, co giãn; Windows 1920×1080 @125% đã test.
+- `Ctrl+K` bảng lệnh · `Ctrl+B` thu gọn/mở sidebar · `Ctrl+D` sáng/tối · `Ctrl+1…5` chuyển tab ·
+  `Ctrl+S` lưu log · `Esc` đóng palette/drawer/huỷ xác nhận.
 
 ## Logo
 
-- Mark: ô bo góc gradient `#3B82F6 → #7C3AED`, chữ **T** trắng bo góc, sparkle 4 cánh `#FDE68A` góc trên-phải.
-- Assets: `assets/logo-512.png` (gốc), `logo-256.png` (icon cửa sổ + resource exe), `logo-128.png` (sidebar), `logo.ico` (Windows exe icon, nhúng qua `build.rs` + `winresource`).
-- Sidebar hiển thị 38×38 logical, giữ tỉ lệ (`ContentFit::Contain`).
+- Mark: ô bo góc gradient `#3B82F6 → #7C3AED`, chữ **T** trắng, sparkle 4 cánh `#FDE68A`.
+- Assets: `logo-512.png` (gốc), `logo-256.png` (icon cửa sổ + resource exe), `logo-128.png` (sidebar
+  34–38px, `ContentFit::Contain`), `logo.ico` (winresource trong `build.rs`).
 
 ## Do / Don't
 
-- Dùng token trong `main.rs` (khối `const` trên cùng), không thêm hex rời trong component.
-- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ là glyph đơn, đã kiểm tra render.
-- Không thêm màu theo tab; muốn nhấn mạnh dùng `accent` (tím) hoặc `primary` (navy).
+- Dùng `pal()` trong `main.rs`, không thêm hex rời trong component.
+- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ • ↻ ↩ là glyph đơn đã kiểm tra render.
+- Không thêm màu theo tab; nhấn mạnh bằng `violet` (CTA) hoặc `primary` (heading/nav).
+- Không thêm lớp vào giữa stack overlay mà làm đổi index của palette (reset focus text_input).
+- Mọi thay đổi UI phải giữ test contrast WCAG AA trong `cargo test`.
