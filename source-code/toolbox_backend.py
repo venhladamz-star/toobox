@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.5.0"
+APP_VERSION = "2.6.0"
 
 
 class DummyStream(io.StringIO):
@@ -3607,7 +3607,6 @@ def _bridge_download(a, emit):
         playlist = bool(a.get("playlist"))
         want_cookies = bool(a.get("cookies"))
         sponsor = bool(a.get("sponsorblock"))
-        want_archive = bool(a.get("archive"))
         subs_chapters = bool(a.get("subs_chapters"))
         want_pot = bool(a.get("pot"))
         extra = []
@@ -3650,27 +3649,6 @@ def _bridge_download(a, emit):
                 else "📝 Đã bật chapters.",
                 "n",
             )
-        proxy = str(a.get("proxy") or "").strip()
-        if proxy:
-            if re.match(r"^(https?|socks5h?)://", proxy, re.I):
-                extra += ["--proxy", proxy]
-                adapter._log_to_dl_console("🌐 Dùng proxy: %s" % proxy, "n")
-            else:
-                adapter._log_to_dl_console(
-                    "⚠ Proxy không hợp lệ (cần http://, https://, socks5://) — bỏ qua.",
-                    "warn",
-                )
-        limit_rate = str(a.get("limit_rate") or "").strip()
-        if limit_rate:
-            if re.match(r"^\d+(\.\d+)?[KMGkmg]?$", limit_rate):
-                extra += ["--limit-rate", limit_rate.upper()]
-                adapter._log_to_dl_console(
-                    "🐢 Giới hạn tốc độ: %s." % limit_rate.upper(), "n"
-                )
-            else:
-                adapter._log_to_dl_console(
-                    "⚠ Giới hạn tốc độ không hợp lệ (vd 500K, 2M) — bỏ qua.", "warn"
-                )
         if want_pot:
             plugin_dir = os.path.join(
                 paths.get("base_dir", ""), "important_library", "yt-dlp-plugins"
@@ -3687,9 +3665,6 @@ def _bridge_download(a, emit):
                     "⚠ PO Token bật nhưng chưa có plugin trong important_library/yt-dlp-plugins — bỏ qua.",
                     "warn",
                 )
-        if want_archive:
-            archive_path = os.path.join(folder, "download_archive.txt")
-            extra += ["--download-archive", archive_path]
         template = (
             "%(playlist_index)02d - %(title)s.%(ext)s"
             if playlist

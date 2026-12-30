@@ -108,7 +108,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.5.0";
+const APP_VERSION: &str = "2.6.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -246,13 +246,9 @@ enum Message {
     ToggleDlPlaylist,
     ToggleDlCookies,
     ToggleDlSponsor,
-    ToggleDlArchive,
     ToggleDlSubs,
     ToggleDlPot,
-    ToggleDlShutdown,
     SubLangs(String),
-    ProxyUrl(String),
-    LimitRate(String),
     TogglePauseDownload,
     CancelDownload,
     RemoveQueueItem(usize),
@@ -260,7 +256,6 @@ enum Message {
     MoveQueueDown(usize),
     ClearQueue,
     HideToTray,
-    CancelShutdown,
     ToggleTheme,
     CheckUpdate,
     WindowEvent(iced::window::Event),
@@ -327,12 +322,9 @@ struct DlJob {
     playlist: bool,
     cookies: bool,
     sponsorblock: bool,
-    archive: bool,
     subs_chapters: bool,
     pot: bool,
     sub_langs: String,
-    proxy: String,
-    limit_rate: String,
 }
 
 impl DlJob {
@@ -341,10 +333,9 @@ impl DlJob {
             "url": self.url, "mode": self.mode, "fmt": self.fmt, "qual": self.qual,
             "format_id": self.format_id, "label": self.label,
             "playlist": self.playlist, "cookies": self.cookies,
-            "sponsorblock": self.sponsorblock, "archive": self.archive,
+            "sponsorblock": self.sponsorblock,
             "subs_chapters": self.subs_chapters, "pot": self.pot,
-            "sub_langs": self.sub_langs, "proxy": self.proxy,
-            "limit_rate": self.limit_rate
+            "sub_langs": self.sub_langs
         })
     }
 
@@ -363,15 +354,12 @@ impl DlJob {
             playlist: v["playlist"].as_bool().unwrap_or(false),
             cookies: v["cookies"].as_bool().unwrap_or(false),
             sponsorblock: v["sponsorblock"].as_bool().unwrap_or(false),
-            archive: v["archive"].as_bool().unwrap_or(false),
             subs_chapters: v["subs_chapters"].as_bool().unwrap_or(false),
             pot: v["pot"].as_bool().unwrap_or(false),
             sub_langs: v["sub_langs"]
                 .as_str()
                 .unwrap_or("vi.*,en.*")
                 .to_string(),
-            proxy: v["proxy"].as_str().unwrap_or("").to_string(),
-            limit_rate: v["limit_rate"].as_str().unwrap_or("").to_string(),
         })
     }
 }
@@ -410,21 +398,15 @@ struct App {
     dl_playlist: bool,
     dl_cookies: bool,
     dl_sponsorblock: bool,
-    dl_archive: bool,
     dl_subs: bool,
     dl_pot: bool,
-    dl_shutdown: bool,
     sub_langs: String,
-    proxy_url: String,
-    limit_rate: String,
     download_queue: VecDeque<DlJob>,
     download_paused: bool,
     cancelling_download: bool,
-    last_dl_ok: Option<bool>,
     current_job_label: String,
     current_job_url: String,
     download_history: Vec<HistoryItem>,
-    shutdown_pending: bool,
     pending_update_script: Option<String>,
     dark_theme: bool,
     win_size: (f32, f32),
@@ -480,21 +462,15 @@ impl Default for App {
             dl_playlist: false,
             dl_cookies: false,
             dl_sponsorblock: false,
-            dl_archive: false,
             dl_subs: false,
             dl_pot: false,
-            dl_shutdown: false,
             sub_langs: "vi.*,en.*".into(),
-            proxy_url: String::new(),
-            limit_rate: String::new(),
             download_queue: VecDeque::new(),
             download_paused: false,
             cancelling_download: false,
-            last_dl_ok: None,
             current_job_label: String::new(),
             current_job_url: String::new(),
             download_history: Vec::new(),
-            shutdown_pending: false,
             pending_update_script: None,
             dark_theme: false,
             win_size: (1160.0, 675.0),
@@ -537,17 +513,13 @@ impl App {
         app.dl_playlist = st["dl_playlist"].as_bool().unwrap_or(false);
         app.dl_cookies = st["dl_cookies"].as_bool().unwrap_or(false);
         app.dl_sponsorblock = st["dl_sponsorblock"].as_bool().unwrap_or(false);
-        app.dl_archive = st["dl_archive"].as_bool().unwrap_or(false);
         app.dl_subs = st["dl_subs"].as_bool().unwrap_or(false);
         app.dl_pot = st["dl_pot"].as_bool().unwrap_or(false);
-        app.dl_shutdown = st["dl_shutdown"].as_bool().unwrap_or(false);
         app.sub_langs = st["sub_langs"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("vi.*,en.*")
             .to_string();
-        app.proxy_url = st["proxy_url"].as_str().unwrap_or("").to_string();
-        app.limit_rate = st["limit_rate"].as_str().unwrap_or("").to_string();
         app.download_queue = load_queue();
         app.download_history = load_history();
         let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
@@ -577,13 +549,9 @@ impl App {
             "dl_playlist": self.dl_playlist,
             "dl_cookies": self.dl_cookies,
             "dl_sponsorblock": self.dl_sponsorblock,
-            "dl_archive": self.dl_archive,
             "dl_subs": self.dl_subs,
             "dl_pot": self.dl_pot,
-            "dl_shutdown": self.dl_shutdown,
             "sub_langs": self.sub_langs,
-            "proxy_url": self.proxy_url,
-            "limit_rate": self.limit_rate,
             "window": {
                 "w": self.win_size.0,
                 "h": self.win_size.1,
@@ -733,12 +701,9 @@ impl App {
             playlist: self.dl_playlist,
             cookies: self.dl_cookies,
             sponsorblock: self.dl_sponsorblock,
-            archive: self.dl_archive,
             subs_chapters: self.dl_subs,
             pot: self.dl_pot,
             sub_langs: self.sub_langs.trim().to_string(),
-            proxy: self.proxy_url.trim().to_string(),
-            limit_rate: self.limit_rate.trim().to_string(),
         })
     }
 
@@ -747,14 +712,13 @@ impl App {
             "url": job.url, "mode": job.mode, "fmt": job.fmt, "qual": job.qual,
             "format_id": job.format_id, "playlist": job.playlist,
             "cookies": job.cookies, "sponsorblock": job.sponsorblock,
-            "archive": job.archive, "subs_chapters": job.subs_chapters, "pot": job.pot,
-            "sub_langs": job.sub_langs, "proxy": job.proxy, "limit_rate": job.limit_rate
+            "subs_chapters": job.subs_chapters, "pot": job.pot,
+            "sub_langs": job.sub_langs
         });
         if self.start_backend("download_start", args) {
             self.probe_due = None;
             self.download_paused = false;
             self.cancelling_download = false;
-            self.last_dl_ok = None;
             self.current_job_label = job.label.clone();
             self.current_job_url = job.url.clone();
             self.progress = 0.0;
@@ -896,7 +860,6 @@ impl App {
                     self.push_log(msg);
                     self.detail = "Hoàn tất.".into();
                     if pending == Some("download_start") {
-                        self.last_dl_ok = Some(true);
                         let label = self.current_job_label.clone();
                         let url = self.current_job_url.clone();
                         if !label.is_empty() {
@@ -924,7 +887,6 @@ impl App {
                     self.push_log(msg);
                     self.detail = "Có lỗi — xem nhật ký.".into();
                     if pending == Some("download_start") && !self.cancelling_download {
-                        self.last_dl_ok = Some(false);
                         let label = self.current_job_label.clone();
                         let url = self.current_job_url.clone();
                         if !label.is_empty() {
@@ -1231,7 +1193,6 @@ impl App {
                 self.progress = 0.0;
                 self.push_log("■ Đã hủy tải.");
                 self.detail = "Đã hủy tải.".into();
-                self.last_dl_ok = Some(false);
                 let label = self.current_job_label.clone();
                 let url = self.current_job_url.clone();
                 if !label.is_empty() {
@@ -1251,7 +1212,6 @@ impl App {
                 self.start_backend("restore_points", json!({}));
                 chained = true;
             }
-            let mut started_next = false;
             if !chained && !self.download_queue.is_empty() {
                 let job = self.download_queue.pop_front().unwrap();
                 self.save_queue();
@@ -1260,23 +1220,7 @@ impl App {
                     self.download_queue.len(),
                     job.url
                 ));
-                started_next = self.start_dl_job_now(&job);
-            }
-            if finished == Some("download_start")
-                && !started_next
-                && !was_cancel
-                && self.last_dl_ok == Some(true)
-                && self.dl_shutdown
-                && !self.shutdown_pending
-            {
-                if schedule_shutdown() {
-                    self.shutdown_pending = true;
-                    self.push_log("⏻ Máy sẽ tắt sau 60 giây — bấm 'Huỷ tắt máy' để dừng.");
-                    self.detail = "Máy sẽ tắt sau 60 giây.".into();
-                    tray::notify("Toolbox", "Máy sẽ tắt sau 60 giây");
-                } else {
-                    self.push_log("⚠ Không đặt được lệnh tắt máy.");
-                }
+                self.start_dl_job_now(&job);
             }
             if finished == Some("app_update") {
                 if let Some(script) = self.pending_update_script.take() {
@@ -1351,24 +1295,8 @@ impl App {
                 self.dl_sponsorblock = !self.dl_sponsorblock;
                 self.save_settings();
             }
-            Message::ToggleDlArchive => {
-                self.dl_archive = !self.dl_archive;
-                self.save_settings();
-            }
-            Message::ToggleDlShutdown => {
-                self.dl_shutdown = !self.dl_shutdown;
-                self.save_settings();
-            }
             Message::SubLangs(v) => {
                 self.sub_langs = v;
-                self.save_settings();
-            }
-            Message::ProxyUrl(v) => {
-                self.proxy_url = v;
-                self.save_settings();
-            }
-            Message::LimitRate(v) => {
-                self.limit_rate = v;
                 self.save_settings();
             }
             Message::PasteUrl => {
@@ -1469,15 +1397,6 @@ impl App {
                     self.push_log("• Đã ẩn xuống khay hệ thống — nhấp đúp biểu tượng Toolbox để mở lại.");
                 } else {
                     self.push_log("⚠ Khay hệ thống chưa sẵn sàng.");
-                }
-            }
-            Message::CancelShutdown => {
-                if abort_shutdown() {
-                    self.shutdown_pending = false;
-                    self.push_log("✓ Đã huỷ lệnh tắt máy.");
-                } else {
-                    self.shutdown_pending = false;
-                    self.push_log("⚠ Không có lệnh tắt máy nào để huỷ.");
                 }
             }
             Message::WindowEvent(ev) => match ev {
@@ -1878,7 +1797,7 @@ impl App {
             column![
                 text("ENGINE").size(10).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.5.0 · {}", self.backend_version))
+                text(format!("v2.6.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -1910,7 +1829,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.5.0").size(11).color(pal().dim),
+                        text("v2.6.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -2081,20 +2000,6 @@ impl App {
             .into()
         };
         let (disk_label, disk_low) = free_disk_info();
-        let shutdown_el: Element<'_, Message> = if self.shutdown_pending {
-            row![
-                text("Máy sẽ tắt sau 60 giây.")
-                    .size(11)
-                    .color(pal().warn)
-                    .font(bold()),
-                space::horizontal(),
-                btn_small_danger("Huỷ tắt máy", Message::CancelShutdown),
-            ]
-            .align_y(iced::Center)
-            .into()
-        } else {
-            space::vertical().height(Length::Fixed(0.0)).into()
-        };
 
         let log_items: Vec<Element<'_, Message>> = self
             .log
@@ -2136,7 +2041,6 @@ impl App {
                 text(disk_label)
                     .size(10)
                     .color(if disk_low { pal().warn } else { pal().dim }),
-                shutdown_el,
                 queue_el,
                 history_el,
                 container(space::horizontal())
@@ -2276,7 +2180,6 @@ impl App {
             .spacing(18),
             row![
                 opt_check("Cắt quảng cáo (SponsorBlock)", self.dl_sponsorblock, Message::ToggleDlSponsor),
-                opt_check("Bỏ qua video đã tải", self.dl_archive, Message::ToggleDlArchive),
             ]
             .spacing(18),
             row![
@@ -2286,27 +2189,6 @@ impl App {
             .spacing(18),
             subs_lang_el,
             row![
-                opt_check("Tắt máy khi tải xong", self.dl_shutdown, Message::ToggleDlShutdown),
-                text("Hàng đợi & lịch sử tự lưu")
-                    .size(11)
-                    .color(pal().dim),
-            ]
-            .spacing(18)
-            .align_y(iced::Center),
-            row![
-                text_input("Proxy (vd socks5://127.0.0.1:1080)", &self.proxy_url)
-                    .on_input(Message::ProxyUrl)
-                    .padding([8, 11])
-                    .size(12)
-                    .style(input_style),
-                text_input("Tốc độ tối đa (vd 500K)", &self.limit_rate)
-                    .on_input(Message::LimitRate)
-                    .padding([8, 11])
-                    .size(12)
-                    .style(input_style),
-            ]
-            .spacing(8),
-            row![
                 btn_primary("Bắt đầu tải", Message::StartDownload),
                 btn_secondary("Mở thư mục tải", Message::OpenDownloads),
             ]
@@ -2314,7 +2196,7 @@ impl App {
         ]
         .spacing(12));
 
-        let tips = card(column![
+        let notes_left = column![
             label("GHI CHÚ"),
             tip_line("YouTube cần Deno để giải JS challenge — đã kèm sẵn trong backend."),
             tip_line("MP3 cần FFmpeg — backend tự dùng bản đã cài, thiếu sẽ tự tải."),
@@ -2322,7 +2204,34 @@ impl App {
             tip_line("FLAC/WAV được chuyển từ nguồn lossy nên không tốt hơn bản gốc."),
             tip_line("Video 4K/2K cần VLC để phát — file tải về nằm trong Toolbox Downloads."),
         ]
-        .spacing(8));
+        .spacing(7)
+        .width(Length::FillPortion(1));
+        let notes_right = column![
+            label("GIẢI THÍCH THUẬT NGỮ"),
+            glossary_item(
+                "Cookie trình duyệt",
+                "Mượn phiên đăng nhập sẵn có của Edge để tải video cần đăng nhập, giới hạn tuổi, video riêng tư hoặc TikTok bị chặn. Không bật nếu tải video công khai bình thường.",
+            ),
+            glossary_item(
+                "Cắt quảng cáo (SponsorBlock)",
+                "Dùng dữ liệu cộng đồng SponsorBlock để cắt bỏ đoạn tài trợ/quảng cáo trong video và nhúng chapters (mục lục chương) vào file.",
+            ),
+            glossary_item(
+                "Phụ đề + chapters",
+                "Chapters là mục lục chương của video; phụ đề là file chữ (sub). Ở chế độ Video, app tải phụ đề theo ngôn ngữ chọn, chuyển .srt và nhúng vào video.",
+            ),
+            glossary_item(
+                "PO Token (YouTube)",
+                "Token chống bot của YouTube, dùng khi tải nhiều video. Cần plugin đặt trong important_library\\yt-dlp-plugins; chưa có plugin thì app tự bỏ qua.",
+            ),
+        ]
+        .spacing(7)
+        .width(Length::FillPortion(1));
+        let tips = card(
+            row![notes_left, notes_right]
+                .spacing(18)
+                .width(Length::Fill),
+        );
 
         self.two_col(
             column![link_card, tips].spacing(14).into(),
@@ -3750,24 +3659,6 @@ fn kill_process_tree(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn schedule_shutdown() -> bool {
-    Command::new("shutdown")
-        .args(["/s", "/t", "60", "/c", "Toolbox: tat may sau 60 giay"])
-        .creation_flags(0x0800_0000)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn abort_shutdown() -> bool {
-    Command::new("shutdown")
-        .args(["/a"])
-        .creation_flags(0x0800_0000)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
 fn free_disk_info() -> (String, bool) {
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -3844,6 +3735,18 @@ fn tip_line(s: &str) -> Element<'static, Message> {
         text(s.to_string()).size(12).color(pal().muted).line_height(1.35),
     ]
     .spacing(8)
+    .into()
+}
+
+fn glossary_item(term: &str, desc: &str) -> Element<'static, Message> {
+    column![
+        text(term.to_string()).size(12).color(pal().text).font(bold()),
+        text(desc.to_string())
+            .size(11)
+            .color(pal().muted)
+            .line_height(1.3),
+    ]
+    .spacing(1)
     .into()
 }
 

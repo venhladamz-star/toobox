@@ -1209,7 +1209,7 @@ def test_update(mod):
 
 
 def test_download_options(mod):
-    print("\n[7] Download options: playlist / cookies / SponsorBlock / archive")
+    print("\n[7] Download options: playlist / cookies / SponsorBlock / subs / PO token")
     with tempfile.TemporaryDirectory() as td:
         paths = dict(mod.get_toolbox_paths())
         paths["output"] = td
@@ -1257,12 +1257,9 @@ def test_download_options(mod):
                     "playlist": True,
                     "cookies": True,
                     "sponsorblock": True,
-                    "archive": True,
                     "subs_chapters": True,
                     "pot": True,
                     "sub_langs": "ja.*,en.*",
-                    "proxy": "socks5://127.0.0.1:1080",
-                    "limit_rate": "500k",
                 },
                 events.append,
             )
@@ -1299,13 +1296,6 @@ def test_download_options(mod):
             and "--embed-chapters" in cmd,
         )
         ok(
-            "download-archive đường dẫn trong folder",
-            "--download-archive" in cmd
-            and cmd[cmd.index("--download-archive") + 1].endswith(
-                "download_archive.txt"
-            ),
-        )
-        ok(
             "phụ đề + chapters flags (ngôn ngữ tùy chọn)",
             "--write-subs" in cmd
             and "--write-auto-subs" in cmd
@@ -1316,11 +1306,10 @@ def test_download_options(mod):
             and cmd.count("--embed-chapters") == 1,
         )
         ok(
-            "proxy + giới hạn tốc độ được truyền đúng",
-            "--proxy" in cmd
-            and cmd[cmd.index("--proxy") + 1] == "socks5://127.0.0.1:1080"
-            and "--limit-rate" in cmd
-            and cmd[cmd.index("--limit-rate") + 1] == "500K",
+            "đã bỏ hẳn flags proxy/limit-rate/download-archive khỏi backend",
+            "--proxy" not in cmd
+            and "--limit-rate" not in cmd
+            and "--download-archive" not in cmd,
         )
         ok(
             "PO Token optional flags",
