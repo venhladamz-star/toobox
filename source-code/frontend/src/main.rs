@@ -114,7 +114,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.7.0";
+const APP_VERSION: &str = "2.8.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -224,15 +224,52 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// (id backend, tên, mặc định tick)
-const TWEAKS: [(&str, &str, bool); 7] = [
-    ("hiber", "Tắt Hibernate & Fast Startup", true),
-    ("efi", "Ẩn phân vùng EFI/Recovery", true),
-    ("visfx", "Mở Visual Effects", false),
-    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", true),
-    ("menu", "Tối ưu menu & tắt máy", true),
-    ("bg", "Tắt app chạy nền", true),
-    ("msconfig", "Mở msconfig", false),
+// (id backend, tên, nhóm, mặc định tick) — tham khảo ChrisTitusTech/winutil
+const TWEAKS: [(&str, &str, &str, bool); 41] = [
+    ("hiber", "Tắt Hibernate & Fast Startup", "Hệ thống", true),
+    ("efi", "Ẩn phân vùng EFI/Recovery", "Hệ thống", true),
+    ("visfx", "Mở Visual Effects", "Hệ thống", false),
+    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", "Hệ thống", true),
+    ("menu", "Tối ưu menu & tắt máy", "Hệ thống", true),
+    ("bg", "Tắt app chạy nền", "Hệ thống", true),
+    ("msconfig", "Mở msconfig", "Hệ thống", false),
+    // A. Essential Tweaks
+    ("activity", "Tắt Activity History", "WinUtil · Essential", false),
+    ("widgets", "Gỡ Widgets khỏi taskbar", "WinUtil · Essential", false),
+    ("location", "Tắt theo dõi vị trí", "WinUtil · Essential", false),
+    ("consumer", "Tắt Consumer Features (gợi ý app)", "WinUtil · Essential", false),
+    ("telemetry", "Tắt Telemetry (nâng cao)", "WinUtil · Essential", false),
+    ("deliveryopt", "Tắt Delivery Optimization", "WinUtil · Essential", false),
+    ("explorerdisc", "Tắt tự nhận diện thư mục Explorer", "WinUtil · Essential", false),
+    ("endtask", "Bật End Task khi chuột phải taskbar", "WinUtil · Essential", false),
+    ("startlayout", "Bật layout Start Menu cũ (25H2)", "WinUtil · Essential", false),
+    ("storesearch", "Tắt gợi ý tìm kiếm Microsoft Store", "WinUtil · Essential", false),
+    ("wpbt", "Tắt WPBT (binary từ firmware)", "WinUtil · Essential", false),
+    ("devicemeta", "Chặn app đi kèm thiết bị", "WinUtil · Essential", false),
+    // B. Customize Preferences
+    ("darkmode", "Dark theme Windows", "WinUtil · Giao diện", false),
+    ("showext", "Hiện đuôi file trong Explorer", "WinUtil · Giao diện", false),
+    ("hiddenfiles", "Hiện file ẩn", "WinUtil · Giao diện", false),
+    ("taskbaralign", "Taskbar căn giữa (Win11)", "WinUtil · Giao diện", false),
+    ("taskbarsearch", "Hiện Search trên taskbar", "WinUtil · Giao diện", false),
+    ("taskview", "Hiện nút Task View", "WinUtil · Giao diện", false),
+    ("bingsearch", "Tắt Bing Search trên Start/Search", "WinUtil · Giao diện", false),
+    ("startrecs", "Tắt gợi ý Start Menu", "WinUtil · Giao diện", false),
+    ("settingshome", "Ẩn trang Home của Settings", "WinUtil · Giao diện", false),
+    ("lockscreen", "Tắt màn hình khóa (Lock Screen)", "WinUtil · Giao diện", false),
+    ("stickykeys", "Tắt Sticky Keys (Shift 5 lần)", "WinUtil · Giao diện", false),
+    ("numlock", "Bật Num Lock khi khởi động", "WinUtil · Giao diện", false),
+    ("scrollbars", "Luôn hiện thanh cuộn", "WinUtil · Giao diện", false),
+    ("mouseaccel", "Tắt tăng tốc chuột", "WinUtil · Giao diện", false),
+    ("windowsnap", "Bật Window Snapping", "WinUtil · Giao diện", false),
+    ("gamemode", "Bật Game Mode", "WinUtil · Giao diện", false),
+    ("longpaths", "Bật đường dẫn dài (>260 ký tự)", "WinUtil · Giao diện", false),
+    // C. Advanced Tweaks
+    ("classicmenu", "Menu chuột phải kiểu cũ (Win11)", "WinUtil · Nâng cao", false),
+    ("explorerhome", "Ẩn Home & Gallery trong Explorer", "WinUtil · Nâng cao", false),
+    ("windowsai", "Tắt & gỡ Windows AI/Copilot", "WinUtil · Nâng cao", false),
+    ("searchindex", "Tắt Windows Search Indexing (WSearch)", "WinUtil · Nâng cao", false),
+    ("teredo", "Tắt Teredo", "WinUtil · Nâng cao", false),
 ];
 
 const OFFICE_VERSIONS: [(&str, &str, &str); 4] = [
@@ -297,6 +334,7 @@ enum Message {
     EfiScan,
     EfiHide,
     WuClean,
+    TweakAction(&'static str),
     ConfirmYes,
     ConfirmNo,
     VnuUrl(String),
@@ -513,7 +551,7 @@ impl Default for App {
             off_text: "Chưa kiểm tra".into(),
             off_ok: None,
             off_detail: String::new(),
-            tweaks: TWEAKS.iter().map(|t| t.2).collect(),
+            tweaks: TWEAKS.iter().map(|t| t.3).collect(),
             restore_point: true,
             confirm_action: None,
             restore_points: Vec::new(),
@@ -922,6 +960,7 @@ impl App {
                         Some("efi_scan") => "✓ Quét phân vùng xong.".to_string(),
                         Some("efi_hide") => "✓ Đã ẩn phân vùng EFI/Recovery.".to_string(),
                         Some("wu_clean") => "✓ Dọn cache Windows Update xong.".to_string(),
+                        Some("tweak_action") => "✓ Đã chạy xong tác vụ.".to_string(),
                         Some("restore_point") => "✓ Đã tạo Restore Point.".to_string(),
                         Some("restore_point_apply") => {
                             "✓ Đã gửi yêu cầu khôi phục — máy sẽ khởi động lại.".to_string()
@@ -1765,6 +1804,19 @@ impl App {
                     self.push_log("▶ Quét phân vùng EFI/Recovery…");
                 }
             }
+            Message::TweakAction(aid) => {
+                let label = match aid {
+                    "disk_cleanup" => "Dọn Disk Cleanup + WinSxS",
+                    "temp_cleanup" => "Xoá file tạm",
+                    "ntp_pool" => "Sửa NTP pool.ntp.org",
+                    other => other,
+                };
+                if self.start_backend("tweak_action", json!({"id": aid})) {
+                    self.progress = 0.0;
+                    self.detail = format!("Đang chạy: {label}…");
+                    self.push_log(format!("▶ {label}…"));
+                }
+            }
             Message::EfiHide => {
                 if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
@@ -2062,7 +2114,7 @@ impl App {
             column![
                 text("ENGINE").size(11).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.7.0 · {}", self.backend_version))
+                text(format!("v2.8.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -2095,7 +2147,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.7.0").size(11).color(pal().dim),
+                        text("v2.8.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -2702,18 +2754,23 @@ impl App {
     }
 
     fn view_tweaks(&self) -> Element<'_, Message> {
-        let rows: Vec<Element<'_, Message>> = TWEAKS
-            .iter()
-            .enumerate()
-            .map(|(i, (_id, name, _))| tweak_row(i, name, self.tweaks[i]))
-            .collect();
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        let mut last_group = "";
+        for (i, (_id, name, group, _default)) in TWEAKS.iter().enumerate() {
+            if *group != last_group {
+                last_group = group;
+                rows.push(
+                    container(label_colored(group, pal().primary)).padding([8, 2]).into(),
+                );
+            }
+            rows.push(tweak_row(i, name, self.tweaks[i]));
+        }
 
         let tweak_card = card(column![
             label("TÙY CHỌN HỆ THỐNG"),
-            text("Registry được snapshot trước khi sửa để có thể hoàn tác. Cần quyền Admin.")
+            text("Tham khảo bộ tweak ChrisTitusTech/winutil (A/B/C). Registry được snapshot trước khi sửa để hoàn tác; một số tweak WinUtil dùng script PowerShell riêng. Cần quyền Admin.")
                 .size(12)
                 .color(pal().muted),
-            column(rows).spacing(2),
             container(
                 checkbox(self.restore_point)
                     .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
@@ -2723,18 +2780,19 @@ impl App {
                     .style(checkbox_style),
             )
             .padding([4, 2]),
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(divider_style),
             row![
                 btn_primary("Áp dụng đã chọn", Message::ApplyTweaks),
                 btn_secondary("Hoàn tác", Message::UndoTweaks),
                 btn_secondary("Tạo Restore Point", Message::RestorePoint),
             ]
             .spacing(8),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            column(rows).spacing(2),
         ]
-        .spacing(12));
+        .spacing(10));
 
         let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
         for p in &self.restore_points {
@@ -2817,6 +2875,24 @@ impl App {
                 "Dọn cache Windows Update (dừng dịch vụ, xoá cache, chạy lại)",
                 "Dọn cache WU",
                 Message::WuClean,
+                false,
+            ),
+            action_row(
+                "Chạy DISM StartComponentCleanup /ResetBase (WinSxS) + mở Disk Cleanup — có thể mất vài phút",
+                "Dọn Disk Cleanup",
+                Message::TweakAction("disk_cleanup"),
+                false,
+            ),
+            action_row(
+                "Xoá file tạm trong %TEMP%, %TMP% và C:\\Windows\\Temp (bỏ qua file đang mở)",
+                "Xoá file tạm",
+                Message::TweakAction("temp_cleanup"),
+                false,
+            ),
+            action_row(
+                "Đổi NTP sang pool.ntp.org, khởi động lại w32time và resync giờ",
+                "Sửa NTP pool.ntp.org",
+                Message::TweakAction("ntp_pool"),
                 false,
             ),
         ]
@@ -4359,7 +4435,7 @@ fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
 fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
     let msg = match kind {
         "apply_tweaks" => {
-            "Áp dụng tweak đã chọn? Registry sẽ được snapshot trước để có thể hoàn tác; nếu tick Restore Point, máy có thể mất 30–60 giây."
+            "Áp dụng tweak đã chọn? Registry sẽ được snapshot để hoàn tác; tweak WinUtil có thể chạy PowerShell/khởi động lại Explorer và một số mục chỉ có hiệu lực trên Windows 11. Nếu tick Restore Point, máy có thể mất 30–60 giây."
         }
         "efi_hide" => {
             "Ẩn chữ cái ổ EFI/Recovery? Chỉ bỏ letter trên Explorer (mountvol /D) — KHÔNG xoá dữ liệu."

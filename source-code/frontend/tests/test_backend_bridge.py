@@ -95,16 +95,23 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "2.7.0", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "2.8.0", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
     )
     ok("APP_SOURCES = 16", len(mod.APP_SOURCES) == 16)
     ok(
-        "POST_TWEAKS = 7",
-        [t["id"] for t in mod.POST_TWEAKS]
-        == ["hiber", "efi", "visfx", "cortana", "menu", "bg", "msconfig"],
+        "POST_TWEAKS = 41 (7 gốc + WinUtil A/B/C)",
+        len(mod.POST_TWEAKS) == 41
+        and [t["id"] for t in mod.POST_TWEAKS[:7]]
+        == ["hiber", "efi", "visfx", "cortana", "menu", "bg", "msconfig"]
+        and len({t["id"] for t in mod.POST_TWEAKS}) == 41
+        and all(t.get("group") for t in mod.POST_TWEAKS),
+    )
+    ok(
+        "mọi tweak đều có ops hợp lệ",
+        all(len(mod.tweak_ops(t["id"])) >= 1 for t in mod.POST_TWEAKS),
     )
     ok(
         "OFFICE_SOURCES = 4",
@@ -318,6 +325,114 @@ def main():
             mod.run_tweak("menu", runner=fake_runner) is True and len(calls) == 6,
         )
 
+        # WinUtil tweaks: snapshot reg delete + PowerShell undo + script op
+        calls.clear()
+        snap_tel = Path(td) / "telemetry.json"
+        data_tel = mod.snapshot_tweak(
+            "telemetry",
+            query=lambda p, n: {"exists": False},
+            snap_path=snap_tel,
+        )
+        tel_entries = data_tel.get("entries") or []
+        ok(
+            "telemetry snapshot gồm 13 registry + PeriodInNanoSeconds (reg delete)",
+            snap_tel.exists()
+            and len(tel_entries) == 13
+            and any(e["name"] == "PeriodInNanoSeconds" for e in tel_entries),
+            f"entries={len(tel_entries)}",
+        )
+        ok(
+            "undo telemetry chạy registry + PowerShell undo",
+            mod.undo_tweak("telemetry", runner=fake_runner, snap_path=snap_tel) is True
+            and any(c[:2] == ["reg", "delete"] for c in calls)
+            and any(c[0] == "powershell" for c in calls),
+        )
+        calls.clear()
+        snap_store = Path(td) / "storesearch.json"
+        data_store = mod.snapshot_tweak("storesearch", snap_path=snap_store)
+        ok(
+            "storesearch snapshot không registry nhưng vẫn có file undo",
+            snap_store.exists()
+            and data_store["entries"] == []
+            and mod.has_tweak_snapshot("storesearch") in (True, False),
+        )
+        ok(
+            "undo storesearch chạy script PowerShell",
+            mod.undo_tweak("storesearch", runner=fake_runner, snap_path=snap_store)
+            is True
+            and len(calls) == 1
+            and calls[0][0] == "powershell",
+        )
+        calls.clear()
+        ok(
+            "run_tweak script op (storesearch)",
+            mod.run_tweak("storesearch", runner=fake_runner) is True
+            and len(calls) == 1
+            and calls[0][0] == "powershell"
+            and "Store" in " ".join(calls[0]),
+        )
+
+    # WinUtil actions: temp cleanup, NTP, disk cleanup (runner/spawn giả)
+    with tempfile.TemporaryDirectory() as td:
+        Path(td, "a.tmp").write_text("x", encoding="utf-8")
+        Path(td, "sub").mkdir()
+        Path(td, "sub", "b.bin").write_text("x", encoding="utf-8")
+        Path(td, "remoteIpMoProxy_keep.dll").write_text("x", encoding="utf-8")
+        ok_a, msg_a = mod.run_tweak_action("temp_cleanup", temp_dirs=[td])
+        ok(
+            "temp_cleanup xoá file tạm, giữ remoteIpMoProxy_*",
+            ok_a is True
+            and not Path(td, "a.tmp").exists()
+            and not Path(td, "sub").exists()
+            and Path(td, "remoteIpMoProxy_keep.dll").exists()
+            and "2" in msg_a,
+            msg_a,
+        )
+    action_calls = []
+
+    def fake_action_runner(argv, timeout=60):
+        action_calls.append((argv, timeout))
+        return (0, "ok")
+
+    ok_ntp, msg_ntp = mod.run_tweak_action("ntp_pool", runner=fake_action_runner)
+    ok(
+        "ntp_pool gọi w32tm pool.ntp.org",
+        ok_ntp is True and any("pool.ntp.org" in " ".join(a[0]) for a in action_calls),
+        str(action_calls),
+    )
+    spawned = []
+    action_calls.clear()
+    ok_disk, _ = mod.run_tweak_action(
+        "disk_cleanup",
+        runner=fake_action_runner,
+        spawn=lambda argv: spawned.append(argv),
+    )
+    ok(
+        "disk_cleanup chạy DISM ResetBase + mở cleanmgr",
+        ok_disk is True
+        and any("StartComponentCleanup" in " ".join(a[0]) for a in action_calls)
+        and spawned == [["cleanmgr.exe", "/d", "C:", "/VERYLOWDISK"]],
+        str((action_calls, spawned)),
+    )
+    ev_act = []
+    orig_run_action = mod.run_tweak_action
+    try:
+        mod.run_tweak_action = lambda aid, log=None, **k: (
+            log("✓ demo", "ok") if log else None,
+            (True, "demo ok"),
+        )[1]
+        mod._bridge_dispatch_stream("tweak_action", {"id": "ntp_pool"}, ev_act.append)
+    finally:
+        mod.run_tweak_action = orig_run_action
+    ok(
+        "bridge stream tweak_action phát line + done",
+        ev_act
+        and ev_act[0].get("event") == "line"
+        and ev_act[-1].get("event") == "done"
+        and ev_act[-1].get("ok") is True,
+        str(ev_act),
+    )
+
     # System Restore: list + apply (runner giả, không đụng hệ thống thật)
     rp_calls = []
 
@@ -523,7 +638,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "2.7.0"
+            and v["data"]["version"] == "2.8.0"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -544,9 +659,10 @@ def main():
         tweaks = json.loads(lines[0])["data"]["tweaks"]
         ok(
             "tweaks",
-            len(tweaks) == 7
+            len(tweaks) == 41
             and tweaks[0]["id"] == "hiber"
-            and tweaks[0]["default"] is True,
+            and tweaks[0]["default"] is True
+            and all("group" in t for t in tweaks),
         )
         _, lines = br.call("office_sources")
         srcs = json.loads(lines[0])["data"]["sources"]
@@ -627,7 +743,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.7.0" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.8.0" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

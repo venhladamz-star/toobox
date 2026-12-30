@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 2.7.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 2.8.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.7.0)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.8.0)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.7.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.8.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v2.7.0)
+## Tính năng vận hành (v2.8.0)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -85,6 +85,17 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   đề/chapters, PO Token).
 - **Xoá điểm khôi phục:** tab Sau Cài Win chọn 1 điểm rồi bấm **Xoá điểm đã chọn** (xác nhận;
   cần Admin; chỉ xoá đúng điểm đó qua `srclient.dll!SRRemoveRestorePoint`).
+- **WinUtil tweaks (ChrisTitusTech/winutil):** tab Sau Cài Win có thêm 34 tweak chia nhóm
+  Essential (A), Giao diện (B), Nâng cao (C): Activity History, Widgets, Location, Consumer
+  Features, Telemetry, Delivery Optimization, Auto Folder Discovery, End Task, Start layout,
+  Store Search, WPBT, Device Metadata; Dark theme, đuôi file, file ẩn, taskbar căn giữa/Search/
+  Task View, tắt Bing Search/gợi ý Start, ẩn Settings Home, Lock Screen, Sticky Keys, Num Lock,
+  Scrollbars, tắt tăng tốc chuột, Window Snapping, Game Mode, Long Paths; Classic context menu,
+  ẩn Home/Gallery, tắt & gỡ Windows AI/Copilot, tắt WSearch, tắt Teredo — kèm snapshot/undo
+  registry + script undo riêng (một số tweak WinUtil chỉ có hiệu lực trên Windows 11).
+- **Tác vụ WinUtil một lần:** Dọn Disk Cleanup/WinSxS (DISM StartComponentCleanup /ResetBase +
+  cleanmgr), Xoá file tạm (%TEMP%, C:\Windows\Temp, giữ `remoteIpMoProxy_*`), Sửa NTP
+  `pool.ntp.org` (w32tm config + restart w32time + resync).
 - **Ghi nhớ:** theme, tùy chọn tải, cài đặt tray/thông báo, kích thước/vị trí cửa sổ trong
   `source-code\settings.json`.
 - **Accessibility:** chữ tối thiểu 11px, màu chữ/nền đạt WCAG AA (≥4.5:1) ở cả theme sáng
