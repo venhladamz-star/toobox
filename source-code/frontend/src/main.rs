@@ -1,0 +1,4490 @@
+#![windows_subsystem = "windows"]
+// Toolbox Rust UI — iced 0.14 · Swiss Minimalism light theme.
+// Frontend chính (Rust/iced); backend Python (toolbox_backend.py --bridge) thường trú.
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use iced::widget::{
+    button, checkbox, column, container, image, progress_bar, row, scrollable, space, text,
+    text_input,
+};
+use iced::{
+    Background, Border, Color, Degrees, Element, Font, Gradient, Length, Shadow, Subscription,
+    Task, Theme, Vector,
+};
+
+// ── Design tokens: Swiss Minimalism light + dark mode (pal() theo DARK_MODE)
+struct Palette {
+    bg_top: Color,
+    bg_bottom: Color,
+    sidebar: Color,
+    card: Color,
+    card_hi: Color,
+    input: Color,
+    border: Color,
+    border_strong: Color,
+    input_border: Color,
+    text: Color,
+    muted: Color,
+    dim: Color,
+    primary: Color,
+    accent: Color,
+    violet: Color,
+    violet_deep: Color,
+    cyan: Color,
+    success: Color,
+    warn: Color,
+    danger: Color,
+    hover_blue: Color,
+    hover_neutral: Color,
+    warn_bg: Color,
+}
+
+static LIGHT: Palette = Palette {
+    bg_top: Color::from_rgb(0.973, 0.980, 0.988),
+    bg_bottom: Color::from_rgb(0.937, 0.965, 1.0),
+    sidebar: Color::from_rgb(1.0, 1.0, 1.0),
+    card: Color::from_rgb(1.0, 1.0, 1.0),
+    card_hi: Color::from_rgb(0.914, 0.933, 0.961),
+    input: Color::from_rgb(0.973, 0.980, 0.988),
+    border: Color::from_rgb(0.859, 0.918, 0.996),
+    border_strong: Color::from_rgb(0.576, 0.773, 0.992),
+    input_border: Color::from_rgb(0.490, 0.560, 0.640),
+    text: Color::from_rgb(0.059, 0.090, 0.165),
+    muted: Color::from_rgb(0.278, 0.337, 0.416),
+    dim: Color::from_rgb(0.392, 0.455, 0.545),
+    primary: Color::from_rgb(0.118, 0.227, 0.541),
+    accent: Color::from_rgb(0.231, 0.510, 0.965),
+    violet: Color::from_rgb(0.486, 0.227, 0.929),
+    violet_deep: Color::from_rgb(0.427, 0.157, 0.851),
+    cyan: Color::from_rgb(0.055, 0.455, 0.565),
+    success: Color::from_rgb(0.016, 0.471, 0.341),
+    warn: Color::from_rgb(0.706, 0.325, 0.035),
+    danger: Color::from_rgb(0.863, 0.149, 0.149),
+    hover_blue: Color::from_rgb(0.937, 0.965, 1.0),
+    hover_neutral: Color::from_rgb(0.945, 0.961, 0.976),
+    warn_bg: Color::from_rgb(1.0, 0.976, 0.925),
+};
+
+static DARK: Palette = Palette {
+    bg_top: Color::from_rgb(0.043, 0.055, 0.094),
+    bg_bottom: Color::from_rgb(0.067, 0.078, 0.133),
+    sidebar: Color::from_rgb(0.051, 0.065, 0.110),
+    card: Color::from_rgb(0.071, 0.090, 0.141),
+    card_hi: Color::from_rgb(0.118, 0.153, 0.216),
+    input: Color::from_rgb(0.043, 0.059, 0.102),
+    border: Color::from_rgba(0.580, 0.639, 0.722, 0.20),
+    border_strong: Color::from_rgba(0.580, 0.639, 0.722, 0.42),
+    input_border: Color::from_rgba(0.580, 0.639, 0.722, 0.60),
+    text: Color::from_rgb(0.973, 0.980, 0.988),
+    muted: Color::from_rgb(0.796, 0.835, 0.882),
+    dim: Color::from_rgb(0.580, 0.639, 0.722),
+    primary: Color::from_rgb(0.576, 0.773, 0.992),
+    accent: Color::from_rgb(0.376, 0.647, 0.980),
+    violet: Color::from_rgb(0.545, 0.361, 0.965),
+    violet_deep: Color::from_rgb(0.427, 0.157, 0.851),
+    cyan: Color::from_rgb(0.133, 0.827, 0.933),
+    success: Color::from_rgb(0.290, 0.871, 0.502),
+    warn: Color::from_rgb(0.984, 0.749, 0.141),
+    danger: Color::from_rgb(0.973, 0.443, 0.443),
+    hover_blue: Color::from_rgb(0.118, 0.153, 0.216),
+    hover_neutral: Color::from_rgb(0.098, 0.125, 0.184),
+    warn_bg: Color::from_rgb(0.180, 0.141, 0.078),
+};
+
+fn pal() -> &'static Palette {
+    if DARK_MODE.load(Ordering::Relaxed) {
+        &DARK
+    } else {
+        &LIGHT
+    }
+}
+const APP_VERSION: &str = "2.4.0";
+const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
+const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
+
+// Handle cố định cho logo sidebar: nếu tạo Handle mới mỗi lần view() thì iced
+// coi là ảnh mới -> nạp lại texture liên tục -> logo bị nhấp nháy.
+static LOGO_MARK: LazyLock<image::Handle> =
+    LazyLock::new(|| image::Handle::from_bytes(LOGO_MARK_PNG));
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+fn with_alpha(c: Color, a: f32) -> Color {
+    Color::from_rgba(c.r, c.g, c.b, a)
+}
+
+fn gradient(angle: f32, from: Color, to: Color) -> Background {
+    Background::Gradient(Gradient::Linear(
+        iced::gradient::Linear::new(Degrees(angle))
+            .add_stop(0.0, from)
+            .add_stop(1.0, to),
+    ))
+}
+
+const NAV_CODES: [&str; 5] = ["01", "02", "03", "04", "05"];
+const NAV_LABELS: [&str; 5] = [
+    "Tải Nhạc / Video",
+    "Tải Ứng Dụng",
+    "Kích Hoạt",
+    "Sau Cài Win",
+    "Đăng Ký Học",
+];
+const TAB_TITLES: [&str; 5] = [
+    "Tải Nhạc & Video",
+    "Tải Ứng Dụng",
+    "Kích Hoạt",
+    "Sau Cài Win",
+    "Đăng Ký Học",
+];
+const TAB_SUBS: [&str; 5] = [
+    "Dán link — tool tự phân tích. Hỗ trợ YouTube, TikTok, Facebook, Instagram, SoundCloud, ZingMP3, CapCut.",
+    "Bộ cài từ nguồn phát hành chính thức. Tick ứng dụng cần dùng rồi bấm tải.",
+    "Kiểm tra bản quyền Windows/Office · Kích hoạt HWID/Ohook · Tải bộ cài Office từ Microsoft CDN.",
+    "Tinh chỉnh hệ thống có snapshot để hoàn tác · Ẩn phân vùng EFI/Recovery · Dọn cache Windows Update.",
+    "Đăng nhập tự động VNU và kiểm tra trùng lịch từ bảng lớp HTML. Không tự động đăng ký học phần.",
+];
+
+const AUDIO_LABELS: [&str; 5] = [
+    "MP3 · 320 kbps",
+    "Bản gốc · Opus/M4A",
+    "MP3 · 192 kbps",
+    "FLAC",
+    "WAV",
+];
+const AUDIO_VALUES: [&str; 5] = [
+    "MP3 - 320 kbps (Tốt nhất)",
+    "Nhạc gốc (Opus/M4A - không chuyển mã)",
+    "MP3 - 192 kbps (Khuyên dùng)",
+    "FLAC (từ nguồn lossy - không tốt hơn gốc)",
+    "WAV (từ nguồn lossy - file rất nặng)",
+];
+const VIDEO_LABELS: [&str; 6] = [
+    "Tự động · Cao nhất",
+    "4K · Ultra HD",
+    "2K · Quad HD",
+    "1080p · Full HD",
+    "720p · HD",
+    "480p · SD",
+];
+const VIDEO_VALUES: [&str; 6] = [
+    "Tự động (Cao nhất)",
+    "4K (Ultra HD - cần VLC)",
+    "2K (Quad HD - cần VLC)",
+    "1080p (Full HD)",
+    "720p (HD)",
+    "480p (SD)",
+];
+
+// (tên hiển thị, key backend, nhóm)
+const APPS: [(&str, &str, &str); 16] = [
+    ("Google Chrome", "chrome", "browser"),
+    ("Firefox", "firefox", "browser"),
+    ("Brave", "brave", "browser"),
+    ("Cốc Cốc", "coccoc", "browser"),
+    ("Zalo", "zalo", "chat"),
+    ("Telegram", "telegram", "chat"),
+    ("Discord", "discord", "chat"),
+    ("EVKey (portable)", "evkey", "input"),
+    ("UniKey", "unikey", "input"),
+    ("UltraViewer", "ultraviewer", "tools"),
+    ("AnyDesk", "anydesk", "tools"),
+    ("7-Zip", "7zip", "tools"),
+    ("VLC media player", "vlc", "tools"),
+    ("Notepad++", "notepadpp", "tools"),
+    ("Visual Studio Code", "vscode", "tools"),
+    ("Zoom Workplace", "zoom", "tools"),
+];
+const APP_GROUPS: [(&str, &str); 4] = [
+    ("browser", "TRÌNH DUYỆT"),
+    ("chat", "NHẮN TIN"),
+    ("input", "BỘ GÕ TIẾNG VIỆT"),
+    ("tools", "TIỆN ÍCH"),
+];
+
+// (id backend, tên, mặc định tick)
+const TWEAKS: [(&str, &str, bool); 7] = [
+    ("hiber", "Tắt Hibernate & Fast Startup", true),
+    ("efi", "Ẩn phân vùng EFI/Recovery", true),
+    ("visfx", "Mở Visual Effects", false),
+    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", true),
+    ("menu", "Tối ưu menu & tắt máy", true),
+    ("bg", "Tắt app chạy nền", true),
+    ("msconfig", "Mở msconfig", false),
+];
+
+const OFFICE_VERSIONS: [(&str, &str, &str); 4] = [
+    ("hs2016", "Office 2016", "Home & Student · nhẹ, máy yếu"),
+    ("hs2019", "Office 2019", "Home & Student · Ink, Morph, TEXTJOIN/IFS"),
+    ("hs2021", "Office 2021", "Home & Student · XLOOKUP, giao diện Win 11"),
+    ("hs2024", "Office 2024", "Home · mới nhất, Excel nhanh, ODF 1.4"),
+];
+
+#[derive(Debug, Clone)]
+enum Message {
+    Tab(usize),
+    Url(String),
+    Mode(usize),
+    AudioFormat(usize),
+    VideoQuality(usize),
+    ToggleDlPlaylist,
+    ToggleDlCookies,
+    ToggleDlSponsor,
+    ToggleDlArchive,
+    ToggleDlSubs,
+    ToggleDlPot,
+    ToggleDlShutdown,
+    SubLangs(String),
+    ProxyUrl(String),
+    LimitRate(String),
+    TogglePauseDownload,
+    CancelDownload,
+    RemoveQueueItem(usize),
+    MoveQueueUp(usize),
+    MoveQueueDown(usize),
+    ClearQueue,
+    HideToTray,
+    CancelShutdown,
+    ToggleTheme,
+    CheckUpdate,
+    WindowEvent(iced::window::Event),
+    Noop,
+    PasteUrl,
+    ClipboardUrl(Option<String>),
+    ProbeUrl,
+    ProbeTick,
+    StartDownload,
+    OpenDownloads,
+    ToggleApp(usize),
+    AppsSelectAll,
+    AppsClear,
+    DownloadApps,
+    OpenAppsDir,
+    RefreshStatus,
+    Activate(&'static str),
+    OfficeDownload(&'static str),
+    ToggleTweak(usize),
+    ToggleRestorePoint,
+    ApplyTweaks,
+    UndoTweaks,
+    RestorePoint,
+    EfiScan,
+    EfiHide,
+    WuClean,
+    ConfirmYes,
+    ConfirmNo,
+    VnuUrl(String),
+    VnuUser(String),
+    VnuPw(String),
+    VnuLogin,
+    VnuOpen,
+    VnuClear,
+    VnuHtmlPath(String),
+    PickVnuHtml,
+    VnuHtmlPicked(Option<String>),
+    VnuImport,
+    ElevateAdmin,
+    SaveLog,
+    RefreshRestorePoints,
+    SelectRestorePoint(u32),
+    ApplyRestorePoint,
+    CloseRequested(iced::window::Id),
+    Tick,
+}
+
+#[derive(Debug, Clone)]
+struct RestorePointItem {
+    seq: u32,
+    description: String,
+    time: String,
+}
+
+#[derive(Debug, Clone)]
+struct DlJob {
+    url: String,
+    mode: String,
+    fmt: String,
+    qual: String,
+    format_id: Option<String>,
+    label: String,
+    playlist: bool,
+    cookies: bool,
+    sponsorblock: bool,
+    archive: bool,
+    subs_chapters: bool,
+    pot: bool,
+    sub_langs: String,
+    proxy: String,
+    limit_rate: String,
+}
+
+impl DlJob {
+    fn to_json(&self) -> Value {
+        json!({
+            "url": self.url, "mode": self.mode, "fmt": self.fmt, "qual": self.qual,
+            "format_id": self.format_id, "label": self.label,
+            "playlist": self.playlist, "cookies": self.cookies,
+            "sponsorblock": self.sponsorblock, "archive": self.archive,
+            "subs_chapters": self.subs_chapters, "pot": self.pot,
+            "sub_langs": self.sub_langs, "proxy": self.proxy,
+            "limit_rate": self.limit_rate
+        })
+    }
+
+    fn from_json(v: &Value) -> Option<DlJob> {
+        let url = v["url"].as_str()?.trim().to_string();
+        if url.is_empty() {
+            return None;
+        }
+        Some(DlJob {
+            url,
+            mode: v["mode"].as_str().unwrap_or("1").to_string(),
+            fmt: v["fmt"].as_str().unwrap_or(AUDIO_VALUES[0]).to_string(),
+            qual: v["qual"].as_str().unwrap_or(VIDEO_VALUES[0]).to_string(),
+            format_id: v["format_id"].as_str().map(|s| s.to_string()),
+            label: v["label"].as_str().unwrap_or("").to_string(),
+            playlist: v["playlist"].as_bool().unwrap_or(false),
+            cookies: v["cookies"].as_bool().unwrap_or(false),
+            sponsorblock: v["sponsorblock"].as_bool().unwrap_or(false),
+            archive: v["archive"].as_bool().unwrap_or(false),
+            subs_chapters: v["subs_chapters"].as_bool().unwrap_or(false),
+            pot: v["pot"].as_bool().unwrap_or(false),
+            sub_langs: v["sub_langs"]
+                .as_str()
+                .unwrap_or("vi.*,en.*")
+                .to_string(),
+            proxy: v["proxy"].as_str().unwrap_or("").to_string(),
+            limit_rate: v["limit_rate"].as_str().unwrap_or("").to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HistoryItem {
+    label: String,
+    url: String,
+    status: String,
+    time: String,
+}
+
+struct App {
+    tab: usize,
+    // Backend
+    busy: bool,
+    rx: Option<Receiver<String>>,
+    cmd_tx: Option<Sender<String>>,
+    pending: Option<&'static str>,
+    backend_version: String,
+    backend_ok: bool,
+    is_admin: bool,
+    // Activity
+    log: Vec<String>,
+    progress: f32,
+    detail: String,
+    // Tab 1
+    url: String,
+    mode: usize,
+    audio_format: usize,
+    video_quality: usize,
+    video_choices: Vec<(String, String)>,
+    probe_title: String,
+    probe_due: Option<Instant>,
+    probe_inflight_url: Option<String>,
+    dl_playlist: bool,
+    dl_cookies: bool,
+    dl_sponsorblock: bool,
+    dl_archive: bool,
+    dl_subs: bool,
+    dl_pot: bool,
+    dl_shutdown: bool,
+    sub_langs: String,
+    proxy_url: String,
+    limit_rate: String,
+    download_queue: VecDeque<DlJob>,
+    download_paused: bool,
+    cancelling_download: bool,
+    last_dl_ok: Option<bool>,
+    current_job_label: String,
+    current_job_url: String,
+    download_history: Vec<HistoryItem>,
+    shutdown_pending: bool,
+    pending_update_script: Option<String>,
+    dark_theme: bool,
+    win_size: (f32, f32),
+    win_pos: Option<(f32, f32)>,
+    last_win_save: Option<Instant>,
+    // Tab 2
+    apps: Vec<bool>,
+    // Tab 3
+    win_known: bool,
+    win_ok: bool,
+    win_text: String,
+    off_text: String,
+    off_ok: Option<bool>,
+    off_detail: String,
+    // Tab 4
+    tweaks: Vec<bool>,
+    restore_point: bool,
+    confirm_action: Option<&'static str>,
+    restore_points: Vec<RestorePointItem>,
+    restore_selected: Option<u32>,
+    restore_error: String,
+    restore_loaded: bool,
+    // Tab 5
+    vnu_url: String,
+    vnu_user: String,
+    vnu_pw: String,
+    vnu_html_path: String,
+    vnu_report: String,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            tab: 0,
+            busy: false,
+            rx: None,
+            cmd_tx: None,
+            pending: None,
+            backend_version: "…".into(),
+            backend_ok: false,
+            is_admin: false,
+            log: vec!["Sẵn sàng. Chọn tab và bắt đầu.".into()],
+            progress: 0.0,
+            detail: "Chưa có tác vụ nào.".into(),
+            url: String::new(),
+            mode: 0,
+            audio_format: 0,
+            video_quality: 0,
+            video_choices: Vec::new(),
+            probe_title: String::new(),
+            probe_due: None,
+            probe_inflight_url: None,
+            dl_playlist: false,
+            dl_cookies: false,
+            dl_sponsorblock: false,
+            dl_archive: false,
+            dl_subs: false,
+            dl_pot: false,
+            dl_shutdown: false,
+            sub_langs: "vi.*,en.*".into(),
+            proxy_url: String::new(),
+            limit_rate: String::new(),
+            download_queue: VecDeque::new(),
+            download_paused: false,
+            cancelling_download: false,
+            last_dl_ok: None,
+            current_job_label: String::new(),
+            current_job_url: String::new(),
+            download_history: Vec::new(),
+            shutdown_pending: false,
+            pending_update_script: None,
+            dark_theme: false,
+            win_size: (1160.0, 675.0),
+            win_pos: None,
+            last_win_save: None,
+            apps: vec![false; APPS.len()],
+            win_known: false,
+            win_ok: false,
+            win_text: "Chưa kiểm tra".into(),
+            off_text: "Chưa kiểm tra".into(),
+            off_ok: None,
+            off_detail: String::new(),
+            tweaks: TWEAKS.iter().map(|t| t.2).collect(),
+            restore_point: true,
+            confirm_action: None,
+            restore_points: Vec::new(),
+            restore_selected: None,
+            restore_error: String::new(),
+            restore_loaded: false,
+            vnu_url: "https://dangkyhoc.vnu.edu.vn/dang-nhap".into(),
+            vnu_user: String::new(),
+            vnu_pw: String::new(),
+            vnu_html_path: String::new(),
+            vnu_report: String::new(),
+        }
+    }
+}
+
+impl App {
+    fn boot() -> (App, Task<Message>) {
+        let mut app = App::default();
+        let st = load_settings_value();
+        app.dark_theme = load_theme_pref();
+        DARK_MODE.store(app.dark_theme, Ordering::Relaxed);
+        app.mode = if st["mode"].as_u64() == Some(1) { 1 } else { 0 };
+        app.audio_format = (st["audio_format"].as_u64().unwrap_or(0) as usize)
+            .min(AUDIO_LABELS.len() - 1);
+        app.video_quality = (st["video_quality"].as_u64().unwrap_or(0) as usize)
+            .min(VIDEO_LABELS.len() - 1);
+        app.dl_playlist = st["dl_playlist"].as_bool().unwrap_or(false);
+        app.dl_cookies = st["dl_cookies"].as_bool().unwrap_or(false);
+        app.dl_sponsorblock = st["dl_sponsorblock"].as_bool().unwrap_or(false);
+        app.dl_archive = st["dl_archive"].as_bool().unwrap_or(false);
+        app.dl_subs = st["dl_subs"].as_bool().unwrap_or(false);
+        app.dl_pot = st["dl_pot"].as_bool().unwrap_or(false);
+        app.dl_shutdown = st["dl_shutdown"].as_bool().unwrap_or(false);
+        app.sub_langs = st["sub_langs"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("vi.*,en.*")
+            .to_string();
+        app.proxy_url = st["proxy_url"].as_str().unwrap_or("").to_string();
+        app.limit_rate = st["limit_rate"].as_str().unwrap_or("").to_string();
+        app.download_queue = load_queue();
+        app.download_history = load_history();
+        let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
+        let (line_tx, line_rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || bridge_worker(cmd_rx, line_tx));
+        app.cmd_tx = Some(cmd_tx);
+        app.rx = Some(line_rx);
+        app.start_backend("ping", json!({}));
+        (app, Task::none())
+    }
+
+    fn push_log(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        append_log_file(&line);
+        self.log.insert(0, line);
+        if self.log.len() > 80 {
+            self.log.truncate(80);
+        }
+    }
+
+    fn save_settings(&self) {
+        let v = json!({
+            "dark": self.dark_theme,
+            "mode": self.mode,
+            "audio_format": self.audio_format,
+            "video_quality": self.video_quality,
+            "dl_playlist": self.dl_playlist,
+            "dl_cookies": self.dl_cookies,
+            "dl_sponsorblock": self.dl_sponsorblock,
+            "dl_archive": self.dl_archive,
+            "dl_subs": self.dl_subs,
+            "dl_pot": self.dl_pot,
+            "dl_shutdown": self.dl_shutdown,
+            "sub_langs": self.sub_langs,
+            "proxy_url": self.proxy_url,
+            "limit_rate": self.limit_rate,
+            "window": {
+                "w": self.win_size.0,
+                "h": self.win_size.1,
+                "x": self.win_pos.map(|p| p.0),
+                "y": self.win_pos.map(|p| p.1)
+            }
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&v) {
+            let _ = std::fs::write(settings_path(), text);
+        }
+    }
+
+    fn save_settings_throttled(&mut self) {
+        let due = self
+            .last_win_save
+            .map(|t| t.elapsed() >= Duration::from_millis(400))
+            .unwrap_or(true);
+        if due {
+            self.last_win_save = Some(Instant::now());
+            self.save_settings();
+        }
+    }
+
+    fn save_queue(&self) {
+        let arr: Vec<Value> = self.download_queue.iter().map(|j| j.to_json()).collect();
+        if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
+            let _ = std::fs::write(queue_path(), text);
+        }
+    }
+
+    fn add_history(&mut self, status: &str, label: &str, url: &str) {
+        let (h, mi, _) = time_hm();
+        self.download_history.insert(
+            0,
+            HistoryItem {
+                label: label.to_string(),
+                url: url.to_string(),
+                status: status.to_string(),
+                time: format!("{h:02}:{mi:02}"),
+            },
+        );
+        self.download_history.truncate(30);
+        let arr: Vec<Value> = self
+            .download_history
+            .iter()
+            .map(|it| {
+                json!({"label": it.label, "url": it.url, "status": it.status, "time": it.time})
+            })
+            .collect();
+        if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
+            let _ = std::fs::write(history_path(), text);
+        }
+    }
+
+    fn save_log_export(&mut self) {
+        let dir = app_source_dir().join("Toolbox Downloads");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("toolbox-log-{}.txt", timestamp_compact()));
+        let mut content = format!("Toolbox v{} — log {}\n\n", APP_VERSION, timestamp());
+        for line in self.log.iter().rev() {
+            content.push_str(line);
+            content.push('\n');
+        }
+        match std::fs::write(&path, content) {
+            Ok(_) => self.push_log(format!("✓ Đã lưu log: {}", path.display())),
+            Err(e) => self.push_log(format!("❌ Không lưu được log: {e}")),
+        }
+    }
+
+    fn is_probable_url(value: &str) -> bool {
+        let u = value.trim();
+        if u.len() < 8 || u.chars().any(char::is_whitespace) {
+            return false;
+        }
+        u.starts_with("http://") || u.starts_with("https://") || u.contains('.')
+    }
+
+    fn on_url_changed(&mut self, value: String) {
+        if value == self.url {
+            return;
+        }
+        self.url = value;
+        self.probe_title.clear();
+        self.video_choices.clear();
+        self.video_quality = 0;
+        if Self::is_probable_url(&self.url) {
+            self.probe_due = Some(Instant::now() + Duration::from_millis(700));
+        } else {
+            self.probe_due = None;
+        }
+    }
+
+    fn start_probe_now(&mut self) {
+        let url = self.url.trim().to_string();
+        if url.is_empty() {
+            self.push_log("⚠ Hãy dán link trước khi phân tích.");
+            return;
+        }
+        if self.busy {
+            self.probe_due = Some(Instant::now() + Duration::from_millis(250));
+            return;
+        }
+        if self.start_backend("probe", json!({"url": url})) {
+            self.probe_inflight_url = Some(url);
+            self.progress = 0.0;
+            self.detail = "Đang phân tích link…".into();
+            self.push_log("▶ Đang phân tích link…");
+        }
+    }
+
+    fn build_dl_job(&self) -> Result<DlJob, String> {
+        let url = self.url.trim().to_string();
+        if url.is_empty() {
+            return Err("⚠ Hãy dán link trước khi tải.".into());
+        }
+        let (fmt, qual, format_id, label): (String, String, Option<String>, String) =
+            if self.mode == 0 {
+                (
+                    AUDIO_VALUES[self.audio_format].to_string(),
+                    VIDEO_VALUES[0].to_string(),
+                    None,
+                    AUDIO_LABELS[self.audio_format].to_string(),
+                )
+            } else if let Some((lab, fid)) = self.video_choices.get(self.video_quality) {
+                (
+                    AUDIO_VALUES[0].to_string(),
+                    lab.clone(),
+                    if fid.is_empty() { None } else { Some(fid.clone()) },
+                    lab.clone(),
+                )
+            } else {
+                let idx = self.video_quality.min(VIDEO_LABELS.len() - 1);
+                (
+                    AUDIO_VALUES[0].to_string(),
+                    VIDEO_VALUES[idx].to_string(),
+                    None,
+                    VIDEO_LABELS[idx].to_string(),
+                )
+            };
+        Ok(DlJob {
+            url,
+            mode: if self.mode == 0 { "1" } else { "2" }.into(),
+            fmt,
+            qual,
+            format_id,
+            label,
+            playlist: self.dl_playlist,
+            cookies: self.dl_cookies,
+            sponsorblock: self.dl_sponsorblock,
+            archive: self.dl_archive,
+            subs_chapters: self.dl_subs,
+            pot: self.dl_pot,
+            sub_langs: self.sub_langs.trim().to_string(),
+            proxy: self.proxy_url.trim().to_string(),
+            limit_rate: self.limit_rate.trim().to_string(),
+        })
+    }
+
+    fn start_dl_job_now(&mut self, job: &DlJob) -> bool {
+        let args = json!({
+            "url": job.url, "mode": job.mode, "fmt": job.fmt, "qual": job.qual,
+            "format_id": job.format_id, "playlist": job.playlist,
+            "cookies": job.cookies, "sponsorblock": job.sponsorblock,
+            "archive": job.archive, "subs_chapters": job.subs_chapters, "pot": job.pot,
+            "sub_langs": job.sub_langs, "proxy": job.proxy, "limit_rate": job.limit_rate
+        });
+        if self.start_backend("download_start", args) {
+            self.probe_due = None;
+            self.download_paused = false;
+            self.cancelling_download = false;
+            self.last_dl_ok = None;
+            self.current_job_label = job.label.clone();
+            self.current_job_url = job.url.clone();
+            self.progress = 0.0;
+            self.detail = "Đang chuẩn bị tải…".into();
+            self.push_log(format!("▶ Bắt đầu tải: {} · {}", job.url, job.label));
+            true
+        } else {
+            false
+        }
+    }
+
+    fn start_backend(&mut self, cmd: &'static str, args: Value) -> bool {
+        if self.busy {
+            self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+            return false;
+        }
+        let Some(tx) = self.cmd_tx.as_ref() else {
+            self.push_log("❌ Bridge Python chưa sẵn sàng.");
+            return false;
+        };
+        let req = json!({"id": 1, "cmd": cmd, "args": args}).to_string();
+        self.busy = true;
+        self.pending = Some(cmd);
+        if tx.send(req).is_err() {
+            self.busy = false;
+            self.pending = None;
+            self.push_log("❌ Không gửi được lệnh tới bridge Python.");
+            return false;
+        }
+        true
+    }
+
+    fn handle_json(&mut self, line: &str) {
+        let v: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => {
+                self.push_log(line.to_string());
+                return;
+            }
+        };
+        if v.get("event").is_some() {
+            self.handle_stream(&v);
+        } else {
+            self.handle_bridge(&v, line);
+        }
+    }
+
+    fn handle_stream(&mut self, v: &Value) {
+        let event = v["event"].as_str().unwrap_or("");
+        match event {
+            "progress" => {
+                if let Some(p) = v["pct"].as_f64() {
+                    self.progress = (p as f32).clamp(0.0, 100.0);
+                }
+                let label = v["label"].as_str().unwrap_or("").trim();
+                if !label.is_empty() {
+                    self.detail = format!("Đang tải: {label}");
+                } else {
+                    let speed = v["speed"].as_str().unwrap_or("").trim();
+                    let eta = v["eta"].as_str().unwrap_or("").trim();
+                    if !speed.is_empty() || !eta.is_empty() {
+                        let mut parts = Vec::new();
+                        if !speed.is_empty() {
+                            parts.push(speed.to_string());
+                        }
+                        if !eta.is_empty() {
+                            parts.push(format!("còn {eta}"));
+                        }
+                        self.detail = parts.join(" · ");
+                    }
+                }
+            }
+            "line" => {
+                if let Some(t) = v["text"].as_str() {
+                    if !t.trim().is_empty() {
+                        self.push_log(t.trim().to_string());
+                    }
+                }
+            }
+            "report" => {
+                if let Some(t) = v["text"].as_str() {
+                    self.vnu_report = t.to_string();
+                }
+            }
+            "done" => {
+                let ok = v["ok"].as_bool().unwrap_or(false);
+                let pending = self.pending;
+                if pending == Some("app_update") {
+                    if ok {
+                        let updated = v["updated"].as_bool().unwrap_or(false);
+                        let latest = v["latest"].as_str().unwrap_or("?");
+                        self.progress = 100.0;
+                        if updated {
+                            self.pending_update_script =
+                                v["script"].as_str().map(|s| s.to_string());
+                            self.push_log(format!(
+                                "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
+                            ));
+                            self.detail = "Đang cài bản cập nhật...".into();
+                        } else {
+                            self.push_log(format!("✓ Đã là bản mới nhất (v{latest})."));
+                            self.detail = "Đã là bản mới nhất.".into();
+                        }
+                    } else {
+                        let err = v["error"].as_str().unwrap_or("thất bại");
+                        self.push_log(format!("❌ Cập nhật thất bại: {err}"));
+                        self.detail = "Cập nhật thất bại.".into();
+                    }
+                } else if ok {
+                    self.progress = 100.0;
+                    let msg = match pending {
+                        Some("download_start") => "✓ Tải xong.".to_string(),
+                        Some("app_download") => {
+                            let n = v["ok_count"].as_u64().unwrap_or(0);
+                            format!("✓ Đã tải xong {n} ứng dụng.")
+                        }
+                        Some("office_download") => {
+                            let path = v["path"].as_str().unwrap_or("");
+                            if path.is_empty() {
+                                "✓ Đã tải bộ cài Office.".to_string()
+                            } else {
+                                format!("✓ Đã tải bộ cài Office: {path}")
+                            }
+                        }
+                        Some("activate") => {
+                            "✓ Kích hoạt xong — bấm Kiểm tra lại để xem trạng thái.".to_string()
+                        }
+                        Some("vnu_login") => "✓ Đăng nhập VNU thành công.".to_string(),
+                        Some("vnu_import_table") => "✓ Đã đọc bảng lớp.".to_string(),
+                        Some("efi_scan") => "✓ Quét phân vùng xong.".to_string(),
+                        Some("efi_hide") => "✓ Đã ẩn phân vùng EFI/Recovery.".to_string(),
+                        Some("wu_clean") => "✓ Dọn cache Windows Update xong.".to_string(),
+                        Some("restore_point") => "✓ Đã tạo Restore Point.".to_string(),
+                        Some("restore_point_apply") => {
+                            "✓ Đã gửi yêu cầu khôi phục — máy sẽ khởi động lại.".to_string()
+                        }
+                        _ => "✓ Hoàn tất.".to_string(),
+                    };
+                    self.push_log(msg);
+                    self.detail = "Hoàn tất.".into();
+                    if pending == Some("download_start") {
+                        self.last_dl_ok = Some(true);
+                        let label = self.current_job_label.clone();
+                        let url = self.current_job_url.clone();
+                        if !label.is_empty() {
+                            self.add_history("ok", &label, &url);
+                            tray::notify("Toolbox", &format!("Tải xong: {label}"));
+                        }
+                    }
+                } else {
+                    let err = v["error"].as_str().unwrap_or("thất bại");
+                    let msg = match pending {
+                        Some("download_start") => {
+                            if self.cancelling_download {
+                                "■ Đã hủy tải.".to_string()
+                            } else {
+                                format!("❌ Tải thất bại: {err}")
+                            }
+                        }
+                        Some("app_download") => format!("❌ Tải ứng dụng lỗi: {err}"),
+                        Some("activate") => format!("❌ Kích hoạt thất bại: {err}"),
+                        Some("office_download") => format!("❌ Tải Office thất bại: {err}"),
+                        Some("vnu_login") => format!("❌ Đăng nhập thất bại: {err}"),
+                        Some("vnu_import_table") => format!("❌ Đọc bảng lớp thất bại: {err}"),
+                        _ => format!("❌ Lỗi: {err}"),
+                    };
+                    self.push_log(msg);
+                    self.detail = "Có lỗi — xem nhật ký.".into();
+                    if pending == Some("download_start") && !self.cancelling_download {
+                        self.last_dl_ok = Some(false);
+                        let label = self.current_job_label.clone();
+                        let url = self.current_job_url.clone();
+                        if !label.is_empty() {
+                            self.add_history("error", &label, &url);
+                            tray::notify("Toolbox", &format!("Tải lỗi: {label}"));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_bridge(&mut self, v: &Value, raw: &str) {
+        let data = &v["data"];
+        let pending = self.pending;
+        if v["ok"].as_bool() == Some(false) {
+            let err = v["error"].as_str().unwrap_or(raw);
+            self.push_log(format!("❌ {err}"));
+            return;
+        }
+        match pending {
+            Some("ping") => {
+                let ver = data["version"].as_str().unwrap_or("?").to_string();
+                self.backend_version = format!("Python {ver}");
+                self.backend_ok = true;
+                self.is_admin = data["admin"].as_bool().unwrap_or(false);
+                self.push_log(format!(
+                    "✓ Kết nối backend Python {ver} ({})",
+                    if self.is_admin { "Admin" } else { "quyền thường" }
+                ));
+            }
+            Some("windows_status") => {
+                self.win_known = true;
+                let checked = data["checked"].as_bool().unwrap_or(false);
+                let activated = data["activated"].as_bool().unwrap_or(false);
+                self.win_ok = activated;
+                self.win_text = if !checked {
+                    "Không kiểm tra được".into()
+                } else if activated {
+                    "Đã kích hoạt".into()
+                } else {
+                    "Chưa kích hoạt".into()
+                };
+            }
+            Some("office_status") => {
+                let installed = data["installed"].as_bool().unwrap_or(false);
+                let checked = data["checked"].as_bool().unwrap_or(false);
+                let activated = data["activated"].as_bool().unwrap_or(false);
+                if !installed {
+                    self.off_ok = Some(false);
+                    self.off_text = "Chưa cài Office".into();
+                    self.off_detail = String::new();
+                } else if activated {
+                    self.off_ok = Some(true);
+                    let method = data["activation_method"].as_str().unwrap_or("");
+                    let lic = data["license_name"].as_str().unwrap_or("").trim();
+                    if method == "ohook" || data["ohook"].as_bool().unwrap_or(false) {
+                        self.off_text = "Đã kích hoạt (Ohook)".into();
+                        self.off_detail = if lic.is_empty() {
+                            "Ohook — bỏ qua hạn grace expired của OSPP".into()
+                        } else {
+                            format!("{lic} · Ohook")
+                        };
+                        self.push_log(
+                            "✓ Office đã kích hoạt bằng Ohook (OSPP vẫn có thể báo grace expired — bình thường).",
+                        );
+                    } else {
+                        self.off_text = "Đã kích hoạt".into();
+                        self.off_detail = lic.to_string();
+                        self.push_log("✓ Office đã kích hoạt.");
+                    }
+                } else if checked {
+                    self.off_ok = Some(false);
+                    self.off_text = "Chưa kích hoạt".into();
+                    let status = data["license_status"].as_str().unwrap_or("?");
+                    let code = data["error_code"].as_str().unwrap_or("?");
+                    let desc = data["error_description"].as_str().unwrap_or("");
+                    self.off_detail = format!("{status} · {code} · {desc}");
+                    self.push_log(format!("Office: {status} · {code} — {desc}"));
+                } else {
+                    self.off_ok = None;
+                    self.off_text = "Đã cài Office (không đọc được license)".into();
+                    self.off_detail = data["error"].as_str().unwrap_or("").to_string();
+                }
+            }
+            Some("run_tweaks") | Some("undo_tweaks") => {
+                let is_undo = pending == Some("undo_tweaks");
+                if let Some(rp) = data.get("restore_point") {
+                    let msg = rp["message"].as_str().unwrap_or("").trim();
+                    if !msg.is_empty() {
+                        let ok = rp["ok"].as_bool().unwrap_or(false);
+                        self.push_log(format!("{} {msg}", if ok { "✓" } else { "⚠" }));
+                    }
+                }
+                if let Some(err) = data["error"].as_str() {
+                    if !err.trim().is_empty() {
+                        self.push_log(format!("⚠ {err}"));
+                        if is_undo {
+                            self.detail = "Không có snapshot để hoàn tác.".into();
+                            return;
+                        }
+                    }
+                }
+                let mut ok_n = 0usize;
+                let mut fail_n = 0usize;
+                let results = data["results"].as_array();
+                if let Some(results) = results {
+                    for r in results {
+                        let id = r["id"].as_str().unwrap_or("?");
+                        let ok = r["ok"].as_bool().unwrap_or(false);
+                        let name = TWEAKS
+                            .iter()
+                            .find(|t| t.0 == id)
+                            .map(|t| t.1)
+                            .unwrap_or(id);
+                        if ok {
+                            ok_n += 1;
+                            if id == "efi" {
+                                self.push_log("✓ Ẩn phân vùng EFI/Recovery: xong.".to_string());
+                            } else {
+                                self.push_log(format!(
+                                    "{} {name}",
+                                    if is_undo { "↩ Đã hoàn tác:" } else { "✓ Đã áp dụng:" }
+                                ));
+                            }
+                        } else {
+                            fail_n += 1;
+                            let extra = r["error"].as_str().unwrap_or("");
+                            self.push_log(format!(
+                                "❌ {} {name} {extra}",
+                                if is_undo { "Hoàn tác lỗi:" } else { "Áp dụng lỗi:" }
+                            ));
+                        }
+                    }
+                    self.push_log(format!(
+                        "{}: {ok_n} thành công, {fail_n} lỗi{}",
+                        if is_undo { "Hoàn tác tweak" } else { "Áp dụng tweak" },
+                        if self.is_admin { "" } else { " — cần chạy app bằng quyền Admin" }
+                    ));
+                }
+            }
+            Some("probe") => {
+                let sent = self.probe_inflight_url.take();
+                let current = self.url.trim().to_string();
+                if sent.as_deref() != Some(current.as_str()) {
+                    self.push_log("• Link đã đổi — bỏ qua kết quả phân tích cũ.");
+                } else if let Some(err) = data["error"].as_str() {
+                    self.push_log(format!("❌ Phân tích link: {err}"));
+                    self.detail = "Không phân tích được link.".into();
+                } else {
+                    let title = data["title"].as_str().unwrap_or("").trim().to_string();
+                    let mut choices: Vec<(String, String)> = Vec::new();
+                    if let Some(opts) = data["options"].as_array() {
+                        for o in opts {
+                            let label = o["label"].as_str().unwrap_or("").to_string();
+                            let fid = o["format_id"].as_str().unwrap_or("").to_string();
+                            if !label.is_empty() {
+                                choices.push((label, fid));
+                            }
+                        }
+                    }
+                    self.video_choices = choices;
+                    self.video_quality = 0;
+                    if !title.is_empty() {
+                        self.probe_title = title.clone();
+                        self.push_log(format!(
+                            "✓ Đã phân tích: {title} · {} chất lượng",
+                            self.video_choices.len()
+                        ));
+                    } else {
+                        self.probe_title.clear();
+                        self.push_log(format!(
+                            "✓ Đã phân tích link · {} chất lượng",
+                            self.video_choices.len()
+                        ));
+                    }
+                    self.detail = "Đã phân tích link.".into();
+                }
+            }
+            Some("vnu_clear_session") => {
+                if data["ok"].as_bool().unwrap_or(false) {
+                    self.push_log("✓ Đã xoá phiên đăng nhập VNU.");
+                } else {
+                    self.push_log("⚠ Không xoá được phiên VNU.");
+                }
+            }
+            Some("restore_points") => {
+                self.restore_loaded = true;
+                if let Some(err) = data["error"].as_str() {
+                    let err = err.trim().to_string();
+                    if !err.is_empty() {
+                        self.restore_error = err.clone();
+                        self.restore_points.clear();
+                        self.restore_selected = None;
+                        self.push_log(format!("⚠ {err}"));
+                        self.detail = "Không tải được điểm khôi phục.".into();
+                    }
+                } else {
+                    let mut pts: Vec<RestorePointItem> = Vec::new();
+                    if let Some(arr) = data["points"].as_array() {
+                        for p in arr {
+                            let seq = p["seq"].as_u64().unwrap_or(0) as u32;
+                            if seq == 0 {
+                                continue;
+                            }
+                            pts.push(RestorePointItem {
+                                seq,
+                                description: p["description"].as_str().unwrap_or("").to_string(),
+                                time: p["time"].as_str().unwrap_or("").to_string(),
+                            });
+                        }
+                    }
+                    self.restore_error.clear();
+                    if let Some(sel) = self.restore_selected {
+                        if !pts.iter().any(|p| p.seq == sel) {
+                            self.restore_selected = None;
+                        }
+                    }
+                    self.push_log(format!("✓ Tìm thấy {} điểm khôi phục.", pts.len()));
+                    self.detail = "Đã tải danh sách điểm khôi phục.".into();
+                    self.restore_points = pts;
+                }
+            }
+            Some("open_path") | Some("vnu_open_url") => {}
+            Some("vnu_parse") => {
+                if let Some(rep) = data["report"].as_str() {
+                    self.push_log(rep.to_string());
+                }
+            }
+            _ => {
+                if data["ok"].as_bool() == Some(true) {
+                    self.push_log("✓ Xong.");
+                }
+            }
+        }
+    }
+
+    fn on_tick(&mut self) {
+        let mut incoming = Vec::new();
+        if let Some(rx) = &self.rx {
+            while let Ok(line) = rx.try_recv() {
+                incoming.push(line);
+            }
+        }
+        let mut worker_done = false;
+        for line in incoming {
+            if line == "__DONE__" {
+                worker_done = true;
+            } else if line.starts_with("{\"__bridge_end__\"") {
+                worker_done = true;
+            } else if line.starts_with("{\"__bridge_fail__\"") {
+                if self.cancelling_download && self.pending == Some("download_start") {
+                    worker_done = true;
+                    continue;
+                }
+                let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let msg = v["__bridge_fail__"]
+                    .as_str()
+                    .unwrap_or("lỗi không rõ")
+                    .to_string();
+                self.push_log(format!("❌ Bridge Python: {msg}"));
+                self.detail = "Bridge Python gặp lỗi — thử lại.".into();
+                worker_done = true;
+            } else if line.starts_with('{') {
+                self.handle_json(&line);
+            } else if let Some(rest) = line.strip_prefix("TB|") {
+                let pct = rest
+                    .split('|')
+                    .next()
+                    .unwrap_or("0")
+                    .trim()
+                    .trim_end_matches('%')
+                    .parse::<f32>()
+                    .unwrap_or(0.0);
+                self.progress = pct.clamp(0.0, 100.0);
+            } else {
+                self.push_log(line);
+            }
+        }
+        if worker_done {
+            let finished = self.pending;
+            let was_cancel =
+                self.cancelling_download && finished == Some("download_start");
+            self.busy = false;
+            self.pending = None;
+            self.download_paused = false;
+            self.cancelling_download = false;
+            if was_cancel {
+                self.progress = 0.0;
+                self.push_log("■ Đã hủy tải.");
+                self.detail = "Đã hủy tải.".into();
+                self.last_dl_ok = Some(false);
+                let label = self.current_job_label.clone();
+                let url = self.current_job_url.clone();
+                if !label.is_empty() {
+                    self.add_history("cancelled", &label, &url);
+                }
+            }
+            let mut chained = false;
+            if matches!(finished, Some("windows_status")) && self.tab == 2 {
+                self.start_backend("office_status", json!({}));
+                chained = true;
+            } else if matches!(finished, Some("restore_point")) && self.tab == 3 {
+                self.restore_loaded = true;
+                self.start_backend("restore_points", json!({}));
+                chained = true;
+            }
+            let mut started_next = false;
+            if !chained && !self.download_queue.is_empty() {
+                let job = self.download_queue.pop_front().unwrap();
+                self.save_queue();
+                self.push_log(format!(
+                    "▶ Hàng đợi (còn {}): {}",
+                    self.download_queue.len(),
+                    job.url
+                ));
+                started_next = self.start_dl_job_now(&job);
+            }
+            if finished == Some("download_start")
+                && !started_next
+                && !was_cancel
+                && self.last_dl_ok == Some(true)
+                && self.dl_shutdown
+                && !self.shutdown_pending
+            {
+                if schedule_shutdown() {
+                    self.shutdown_pending = true;
+                    self.push_log("⏻ Máy sẽ tắt sau 60 giây — bấm 'Huỷ tắt máy' để dừng.");
+                    self.detail = "Máy sẽ tắt sau 60 giây.".into();
+                    tray::notify("Toolbox", "Máy sẽ tắt sau 60 giây");
+                } else {
+                    self.push_log("⚠ Không đặt được lệnh tắt máy.");
+                }
+            }
+            if finished == Some("app_update") {
+                if let Some(script) = self.pending_update_script.take() {
+                    let _ = Command::new("cmd")
+                        .args(["/C", "start", "/min", "", &script])
+                        .creation_flags(0x0800_0000)
+                        .spawn();
+                    self.save_settings();
+                    std::process::exit(0);
+                }
+            }
+        }
+    }
+
+    fn subscription(state: &App) -> Subscription<Message> {
+        let tick = if state.busy {
+            iced::time::every(Duration::from_millis(25)).map(|_| Message::Tick)
+        } else {
+            Subscription::none()
+        };
+        let probe_tick = if state.probe_due.is_some() {
+            iced::time::every(Duration::from_millis(100)).map(|_| Message::ProbeTick)
+        } else {
+            Subscription::none()
+        };
+        let close = iced::window::close_requests().map(Message::CloseRequested);
+        let keys = iced::keyboard::listen().map(keyboard_shortcut);
+        let win_events = iced::window::events().map(|(_id, ev)| Message::WindowEvent(ev));
+        Subscription::batch([tick, probe_tick, close, keys, win_events])
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Tab(i) => {
+                self.tab = i.min(4);
+                if self.tab == 2 && !self.busy && !self.win_known {
+                    self.start_backend("windows_status", json!({}));
+                }
+                if self.tab == 3 && !self.busy && !self.restore_loaded {
+                    self.restore_loaded = true;
+                    self.detail = "Đang tải điểm khôi phục…".into();
+                    self.start_backend("restore_points", json!({}));
+                }
+            }
+            Message::Url(v) => self.on_url_changed(v),
+            Message::Mode(i) => {
+                self.mode = i;
+                self.save_settings();
+            }
+            Message::AudioFormat(i) => {
+                self.audio_format = i.min(AUDIO_LABELS.len() - 1);
+                self.save_settings();
+            }
+            Message::VideoQuality(i) => {
+                let max = if self.video_choices.is_empty() {
+                    VIDEO_LABELS.len()
+                } else {
+                    self.video_choices.len()
+                };
+                self.video_quality = i.min(max.saturating_sub(1));
+                self.save_settings();
+            }
+            Message::ToggleDlPlaylist => {
+                self.dl_playlist = !self.dl_playlist;
+                self.save_settings();
+            }
+            Message::ToggleDlCookies => {
+                self.dl_cookies = !self.dl_cookies;
+                self.save_settings();
+            }
+            Message::ToggleDlSponsor => {
+                self.dl_sponsorblock = !self.dl_sponsorblock;
+                self.save_settings();
+            }
+            Message::ToggleDlArchive => {
+                self.dl_archive = !self.dl_archive;
+                self.save_settings();
+            }
+            Message::ToggleDlShutdown => {
+                self.dl_shutdown = !self.dl_shutdown;
+                self.save_settings();
+            }
+            Message::SubLangs(v) => {
+                self.sub_langs = v;
+                self.save_settings();
+            }
+            Message::ProxyUrl(v) => {
+                self.proxy_url = v;
+                self.save_settings();
+            }
+            Message::LimitRate(v) => {
+                self.limit_rate = v;
+                self.save_settings();
+            }
+            Message::PasteUrl => {
+                return iced::clipboard::read().map(Message::ClipboardUrl);
+            }
+            Message::ClipboardUrl(opt) => match opt {
+                Some(s) if !s.trim().is_empty() => {
+                    self.on_url_changed(s.trim().to_string());
+                    self.push_log("• Đã dán link từ clipboard.");
+                }
+                _ => self.push_log("⚠ Clipboard trống hoặc không phải văn bản."),
+            },
+            Message::ProbeUrl => self.start_probe_now(),
+            Message::ProbeTick => {
+                if let Some(due) = self.probe_due {
+                    if Instant::now() >= due {
+                        self.probe_due = None;
+                        let url = self.url.trim().to_string();
+                        if Self::is_probable_url(&url) {
+                            if self.busy {
+                                self.probe_due =
+                                    Some(Instant::now() + Duration::from_millis(250));
+                            } else {
+                                self.start_probe_now();
+                            }
+                        }
+                    }
+                }
+            }
+            Message::StartDownload => match self.build_dl_job() {
+                Err(msg) => self.push_log(msg),
+                Ok(job) => {
+                    if self.busy {
+                        let pos = self.download_queue.len() + 1;
+                        let url = job.url.clone();
+                        self.download_queue.push_back(job);
+                        self.save_queue();
+                        self.push_log(format!(
+                            "• Đã thêm vào hàng đợi (#{pos}): {url}"
+                        ));
+                    } else {
+                        self.start_dl_job_now(&job);
+                    }
+                }
+            },
+            Message::ToggleDlSubs => {
+                self.dl_subs = !self.dl_subs;
+                self.save_settings();
+            }
+            Message::ToggleDlPot => {
+                self.dl_pot = !self.dl_pot;
+                self.save_settings();
+            }
+            Message::RemoveQueueItem(i) => {
+                if i < self.download_queue.len() {
+                    let removed = self.download_queue.remove(i).unwrap();
+                    self.save_queue();
+                    self.push_log(format!("• Đã bỏ khỏi hàng đợi: {}", removed.url));
+                }
+            }
+            Message::MoveQueueUp(i) => {
+                if i > 0 && i < self.download_queue.len() {
+                    self.download_queue.swap(i - 1, i);
+                    self.save_queue();
+                }
+            }
+            Message::MoveQueueDown(i) => {
+                if i + 1 < self.download_queue.len() {
+                    self.download_queue.swap(i, i + 1);
+                    self.save_queue();
+                }
+            }
+            Message::ClearQueue => {
+                let n = self.download_queue.len();
+                self.download_queue.clear();
+                self.save_queue();
+                if n > 0 {
+                    self.push_log(format!("• Đã xoá hàng đợi ({n} mục)."));
+                }
+            }
+            Message::CancelDownload => {
+                if self.busy && self.pending == Some("download_start") {
+                    let pid = BACKEND_PID.load(Ordering::Relaxed);
+                    if kill_process_tree(pid) {
+                        self.cancelling_download = true;
+                        self.push_log("■ Đang hủy tải…");
+                        self.detail = "Đang hủy tải…".into();
+                    } else {
+                        self.push_log("❌ Không hủy được tiến trình tải.");
+                    }
+                } else {
+                    self.push_log("⚠ Không có tác vụ tải nào để hủy.");
+                }
+            }
+            Message::HideToTray => {
+                if tray::is_ready() {
+                    hide_main_window();
+                    self.push_log("• Đã ẩn xuống khay hệ thống — nhấp đúp biểu tượng Toolbox để mở lại.");
+                } else {
+                    self.push_log("⚠ Khay hệ thống chưa sẵn sàng.");
+                }
+            }
+            Message::CancelShutdown => {
+                if abort_shutdown() {
+                    self.shutdown_pending = false;
+                    self.push_log("✓ Đã huỷ lệnh tắt máy.");
+                } else {
+                    self.shutdown_pending = false;
+                    self.push_log("⚠ Không có lệnh tắt máy nào để huỷ.");
+                }
+            }
+            Message::WindowEvent(ev) => match ev {
+                iced::window::Event::Moved(p) => {
+                    self.win_pos = Some((p.x, p.y));
+                    self.save_settings_throttled();
+                }
+                iced::window::Event::Resized(s) => {
+                    self.win_size = (s.width, s.height);
+                    self.save_settings_throttled();
+                }
+                iced::window::Event::Opened { position, size } => {
+                    if let Some(p) = position {
+                        self.win_pos = Some((p.x, p.y));
+                    }
+                    self.win_size = (size.width, size.height);
+                }
+                _ => {}
+            },
+            Message::TogglePauseDownload => {
+                if !(self.busy && self.pending == Some("download_start")) {
+                    self.push_log("⚠ Chỉ tạm dừng được khi đang tải.");
+                } else {
+                    let pause = !self.download_paused;
+                    let pid = BACKEND_PID.load(Ordering::Relaxed);
+                    if suspend_process_tree(pid, pause) {
+                        self.download_paused = pause;
+                        self.push_log(if pause {
+                            "⏸ Đã tạm dừng tải."
+                        } else {
+                            "▶ Đã tiếp tục tải."
+                        });
+                    } else {
+                        self.push_log("❌ Không tạm dừng/tiếp tục được tiến trình tải.");
+                    }
+                }
+            }
+            Message::ToggleTheme => {
+                self.dark_theme = !self.dark_theme;
+                DARK_MODE.store(self.dark_theme, Ordering::Relaxed);
+                self.save_settings();
+                self.push_log(if self.dark_theme {
+                    "• Đã chuyển giao diện tối."
+                } else {
+                    "• Đã chuyển giao diện sáng."
+                });
+            }
+            Message::CheckUpdate => {
+                if self.start_backend(
+                    "app_update",
+                    json!({"pid": std::process::id()}),
+                ) {
+                    self.progress = 0.0;
+                    self.detail = "Đang kiểm tra cập nhật…".into();
+                    self.push_log("▶ Kiểm tra cập nhật…");
+                }
+            }
+            Message::Noop => {}
+            Message::OpenDownloads => {
+                self.start_backend("open_path", json!({"path": "downloads"}));
+            }
+            Message::ToggleApp(i) => {
+                if let Some(v) = self.apps.get_mut(i) {
+                    *v = !*v;
+                }
+            }
+            Message::AppsSelectAll => self.apps.iter_mut().for_each(|v| *v = true),
+            Message::AppsClear => self.apps.iter_mut().for_each(|v| *v = false),
+            Message::DownloadApps => {
+                let keys: Vec<&str> = APPS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.apps[*i])
+                    .map(|(_, a)| a.1)
+                    .collect();
+                if keys.is_empty() {
+                    self.push_log("⚠ Chưa chọn ứng dụng nào.");
+                } else if self.start_backend("app_download", json!({"keys": keys})) {
+                    self.progress = 0.0;
+                    self.detail = format!("Đang tải {} ứng dụng…", keys.len());
+                    self.push_log(format!("▶ Bắt đầu tải {} ứng dụng đã chọn.", keys.len()));
+                }
+            }
+            Message::OpenAppsDir => {
+                self.start_backend("open_path", json!({"path": "apps"}));
+            }
+            Message::RefreshStatus => {
+                if self.start_backend("windows_status", json!({})) {
+                    self.detail = "Đang kiểm tra bản quyền…".into();
+                    self.push_log("Đang kiểm tra trạng thái Windows & Office…");
+                }
+            }
+            Message::Activate(kind) => {
+                let label = match kind {
+                    "win" => "Windows (HWID)",
+                    "office" => "Office (Ohook)",
+                    _ => "Windows + Office",
+                };
+                if self.start_backend("activate", json!({"kind": kind})) {
+                    self.progress = 0.0;
+                    self.detail = format!("Đang kích hoạt {label}…");
+                    self.push_log(format!("▶ Kích hoạt {label} qua MAS…"));
+                }
+            }
+            Message::OfficeDownload(kind) => {
+                let name = OFFICE_VERSIONS
+                    .iter()
+                    .find(|o| o.0 == kind)
+                    .map(|o| o.1)
+                    .unwrap_or("Office");
+                if self.start_backend("office_download", json!({"kind": kind})) {
+                    self.progress = 0.0;
+                    self.detail = format!("Đang tải {name} về Desktop…");
+                    self.push_log(format!("▶ Tải {name} từ Microsoft CDN về Desktop…"));
+                }
+            }
+            Message::ToggleTweak(i) => {
+                if let Some(v) = self.tweaks.get_mut(i) {
+                    *v = !*v;
+                }
+            }
+            Message::ToggleRestorePoint => self.restore_point = !self.restore_point,
+            Message::ApplyTweaks => {
+                let any = self.tweaks.iter().any(|x| *x);
+                if !any {
+                    self.push_log("⚠ Chưa tick tweak nào.");
+                } else if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some("apply_tweaks");
+                }
+            }
+            Message::UndoTweaks => {
+                let ids: Vec<&str> = TWEAKS
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| self.tweaks[*i])
+                    .map(|(_, t)| t.0)
+                    .collect();
+                if ids.is_empty() {
+                    self.push_log("⚠ Chưa tick tweak nào để hoàn tác.");
+                } else if self.start_backend("undo_tweaks", json!({"ids": ids})) {
+                    self.progress = 0.0;
+                    self.detail = "Đang hoàn tác tweak…".into();
+                    self.push_log(format!("▶ Hoàn tác {} tweak từ snapshot…", ids.len()));
+                }
+            }
+            Message::RestorePoint => {
+                if self.start_backend("restore_point", json!({})) {
+                    self.progress = 0.0;
+                    self.detail = "Đang tạo Restore Point…".into();
+                    self.push_log("▶ Tạo System Restore Point…");
+                }
+            }
+            Message::RefreshRestorePoints => {
+                if self.start_backend("restore_points", json!({})) {
+                    self.restore_loaded = true;
+                    self.detail = "Đang tải điểm khôi phục…".into();
+                    self.push_log("▶ Đang tải danh sách điểm khôi phục…");
+                }
+            }
+            Message::SelectRestorePoint(seq) => self.restore_selected = Some(seq),
+            Message::ApplyRestorePoint => {
+                if self.restore_selected.is_none() {
+                    self.push_log("⚠ Hãy chọn 1 điểm khôi phục trước.");
+                } else if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some("restore_point");
+                }
+            }
+            Message::EfiScan => {
+                if self.start_backend("efi_scan", json!({})) {
+                    self.progress = 0.0;
+                    self.detail = "Đang quét phân vùng EFI/Recovery…".into();
+                    self.push_log("▶ Quét phân vùng EFI/Recovery…");
+                }
+            }
+            Message::EfiHide => {
+                if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some("efi_hide");
+                }
+            }
+            Message::WuClean => {
+                if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some("wu_clean");
+                }
+            }
+            Message::ConfirmYes => {
+                if let Some(kind) = self.confirm_action.take() {
+                    match kind {
+                        "apply_tweaks" => {
+                            let ids: Vec<&str> = TWEAKS
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| self.tweaks[*i])
+                                .map(|(_, t)| t.0)
+                                .collect();
+                            if self.start_backend(
+                                "run_tweaks",
+                                json!({"ids": ids, "restore_point": self.restore_point}),
+                            ) {
+                                self.progress = 0.0;
+                                self.detail = "Đang áp dụng tweak…".into();
+                                self.push_log(format!(
+                                    "▶ Áp dụng {} tweak đã chọn{}…",
+                                    ids.len(),
+                                    if self.restore_point {
+                                        " (có tạo Restore Point trước)"
+                                    } else {
+                                        ""
+                                    }
+                                ));
+                            }
+                        }
+                        "efi_hide" => {
+                            if self.start_backend("efi_hide", json!({})) {
+                                self.progress = 0.0;
+                                self.detail = "Đang ẩn phân vùng EFI/Recovery…".into();
+                                self.push_log(
+                                    "▶ Quét và ẩn ổ EFI/Recovery (chỉ bỏ letter, không xoá dữ liệu)…",
+                                );
+                            }
+                        }
+                        "wu_clean" => {
+                            if self.start_backend("wu_clean", json!({})) {
+                                self.progress = 0.0;
+                                self.detail = "Đang dọn cache Windows Update…".into();
+                                self.push_log("▶ Dọn cache Windows Update…");
+                            }
+                        }
+                        "restore_point" => {
+                            if let Some(seq) = self.restore_selected {
+                                if self.start_backend(
+                                    "restore_point_apply",
+                                    json!({"seq": seq}),
+                                ) {
+                                    self.progress = 0.0;
+                                    self.detail = "Đang khôi phục hệ thống…".into();
+                                    self.push_log(format!(
+                                        "▶ Khôi phục hệ thống về điểm #{seq} — máy sẽ khởi động lại!"
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Message::ConfirmNo => {
+                if self.confirm_action.take().is_some() {
+                    self.push_log("• Đã huỷ thao tác.");
+                }
+            }
+            Message::VnuUrl(v) => self.vnu_url = v,
+            Message::VnuUser(v) => self.vnu_user = v,
+            Message::VnuPw(v) => self.vnu_pw = v,
+            Message::VnuLogin => {
+                if self.vnu_user.trim().is_empty() || self.vnu_pw.is_empty() {
+                    self.push_log("⚠ Nhập tài khoản và mật khẩu VNU trước.");
+                } else if self.start_backend(
+                    "vnu_login",
+                    json!({"url": self.vnu_url.trim(), "user": self.vnu_user.trim(), "pw": self.vnu_pw}),
+                ) {
+                    self.progress = 0.0;
+                    self.detail = "Đang đăng nhập VNU…".into();
+                    self.push_log("▶ Mở trình duyệt và đăng nhập VNU…");
+                }
+            }
+            Message::VnuOpen => {
+                self.start_backend("vnu_open_url", json!({"url": self.vnu_url.trim()}));
+            }
+            Message::VnuClear => {
+                if self.start_backend("vnu_clear_session", json!({})) {
+                    self.detail = "Đang xoá phiên VNU…".into();
+                    self.push_log("▶ Xoá phiên đăng nhập VNU…");
+                }
+            }
+            Message::VnuHtmlPath(v) => self.vnu_html_path = v,
+            Message::PickVnuHtml => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .set_title("Chọn file bảng lớp học phần (Ctrl+S trên trang đăng ký)")
+                            .add_filter("Trang web HTML", &["html", "htm"])
+                            .add_filter("Tất cả", &["*"])
+                            .pick_file()
+                            .await
+                            .map(|h| h.path().to_string_lossy().into_owned())
+                    },
+                    Message::VnuHtmlPicked,
+                );
+            }
+            Message::VnuHtmlPicked(opt) => {
+                if let Some(path) = opt {
+                    self.vnu_html_path = path.clone();
+                    if self.start_backend("vnu_import_table", json!({"path": path})) {
+                        self.progress = 0.0;
+                        self.detail = "Đang đọc bảng lớp…".into();
+                        self.push_log("▶ Đọc bảng lớp từ file HTML…");
+                    }
+                }
+            }
+            Message::VnuImport => {
+                let path = self.vnu_html_path.trim().to_string();
+                if path.is_empty() {
+                    self.push_log("⚠ Nhập đường dẫn file HTML bảng lớp.");
+                } else if self.start_backend("vnu_import_table", json!({"path": path})) {
+                    self.progress = 0.0;
+                    self.detail = "Đang đọc bảng lớp…".into();
+                    self.push_log("▶ Đọc bảng lớp từ file HTML…");
+                }
+            }
+            Message::ElevateAdmin => {
+                if self.is_admin {
+                    self.push_log("✓ Đang chạy quyền Admin.");
+                } else if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong rồi hãy nâng quyền Admin.");
+                } else {
+                    self.save_settings();
+                    release_single_instance();
+                    if elevate_current_process() {
+                        std::process::exit(0);
+                    } else {
+                        let _ = acquire_single_instance();
+                        self.push_log("❌ Không mở được UAC / người dùng đã huỷ nâng quyền.");
+                    }
+                }
+            }
+            Message::CloseRequested(id) => {
+                if self.busy && self.download_paused {
+                    self.push_log("⚠ Đang tạm dừng tải — hãy bấm Tiếp tục trước khi đóng app.");
+                } else if self.busy {
+                    self.push_log("⚠ Đang có tác vụ chạy — đợi xong rồi hãy đóng app.");
+                } else {
+                    self.save_settings();
+                    return iced::window::close(id);
+                }
+            }
+            Message::SaveLog => self.save_log_export(),
+            Message::Tick => self.on_tick(),
+        }
+        Task::none()
+    }
+
+    // ── View ───────────────────────────────────────────────────────────────
+    fn view(&self) -> Element<'_, Message> {
+        let body: Element<'_, Message> = match self.tab {
+            0 => self.view_download(),
+            1 => self.view_apps(),
+            2 => self.view_activate(),
+            3 => self.view_tweaks(),
+            _ => self.view_vnu(),
+        };
+        let main = container(column![
+            self.view_header(),
+            container(body).height(Length::Fill)
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([18, 22])
+        .style(main_style);
+        row![self.view_sidebar(), main].into()
+    }
+
+    fn view_sidebar(&self) -> Element<'_, Message> {
+        let nav: Vec<Element<'_, Message>> = (0..5)
+            .map(|i| nav_button(NAV_CODES[i], NAV_LABELS[i], i, self.tab))
+            .collect();
+        let footer = container(
+            column![
+                text("ENGINE").size(10).color(pal().primary).font(bold()),
+                text("Rust UI · iced 0.14").size(12).color(pal().muted),
+                text(format!("v2.4.0 · {}", self.backend_version))
+                    .size(11)
+                    .color(pal().dim),
+                btn_small_secondary(
+                    if self.dark_theme {
+                        "Giao diện sáng (Ctrl+D)"
+                    } else {
+                        "Giao diện tối (Ctrl+D)"
+                    },
+                    Message::ToggleTheme,
+                ),
+                btn_small_secondary("Kiểm tra cập nhật", Message::CheckUpdate),
+                btn_small_secondary("Ẩn xuống tray", Message::HideToTray),
+                text("Ctrl+1…5 chuyển tab · Ctrl+S lưu log")
+                    .size(10)
+                    .color(pal().dim),
+            ]
+            .spacing(5),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(inner_card_style);
+
+        container(
+            column![
+                row![
+                    image(LOGO_MARK.clone())
+                        .width(Length::Fixed(38.0))
+                        .height(Length::Fixed(38.0))
+                        .content_fit(iced::ContentFit::Contain),
+                    column![
+                        text("Toolbox").size(17).color(pal().text).font(bold()),
+                        text("v2.4.0").size(11).color(pal().dim),
+                    ]
+                    .spacing(0),
+                ]
+                .spacing(10)
+                .align_y(iced::Center),
+                container(label("ĐIỀU HƯỚNG")).padding([18, 4]),
+                column(nav).spacing(3),
+                space::vertical(),
+                footer,
+            ]
+            .spacing(2),
+        )
+        .width(Length::Fixed(232.0))
+        .height(Length::Fill)
+        .padding(14)
+        .style(sidebar_style)
+        .into()
+    }
+
+    fn view_header(&self) -> Element<'_, Message> {
+        let ver_color = if self.backend_ok { pal().success } else { pal().warn };
+        let admin_color = if self.is_admin { pal().success } else { pal().warn };
+        let mut chip_items: Vec<Element<'static, Message>> = vec![
+            chip(&format!("Backend {}", self.backend_version), ver_color),
+            chip(
+                if self.is_admin { "Admin" } else { "Quyền thường" },
+                admin_color,
+            ),
+        ];
+        if !self.is_admin {
+            chip_items.push(btn_admin("Chạy Admin", Message::ElevateAdmin));
+        }
+        let chips = row(chip_items).spacing(8).align_y(iced::Center);
+
+        // Tiêu đề gọn, không nền/banner — chỉ còn chữ + trạng thái.
+        container(
+            column![
+                row![
+                    text(TAB_TITLES[self.tab]).size(21).color(pal().text).font(bold()),
+                    space::horizontal(),
+                    chips,
+                ]
+                .align_y(iced::Center),
+                text(TAB_SUBS[self.tab]).size(11).color(pal().muted),
+            ]
+            .spacing(2),
+        )
+        .width(Length::Fill)
+        .padding([0, 4])
+        .into()
+    }
+
+    fn view_activity(&self) -> Element<'_, Message> {
+        let status = if self.download_paused {
+            "Đã tạm dừng"
+        } else if self.busy {
+            "Đang xử lý…"
+        } else {
+            "Sẵn sàng"
+        };
+        let pct = format!("{:.0}%", self.progress.clamp(0.0, 100.0));
+        let status_color = if self.busy { pal().primary } else { pal().text };
+        let detail = if self.detail.is_empty() {
+            "Chưa có tác vụ nào."
+        } else {
+            self.detail.as_str()
+        };
+        let mut action_btns: Vec<Element<'_, Message>> = Vec::new();
+        if self.busy && self.pending == Some("download_start") {
+            action_btns.push(btn_small_secondary(
+                if self.download_paused {
+                    "▶ Tiếp tục"
+                } else {
+                    "⏸ Tạm dừng"
+                },
+                Message::TogglePauseDownload,
+            ));
+            action_btns.push(btn_small_danger("✕ Hủy", Message::CancelDownload));
+        }
+        let log_btn_label = if self.busy && self.pending == Some("download_start") {
+            "Log"
+        } else {
+            "Lưu log"
+        };
+        action_btns.push(btn_small_secondary(log_btn_label, Message::SaveLog));
+        let queue_el: Element<'_, Message> = if self.download_queue.is_empty() {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        } else {
+            let qlen = self.download_queue.len();
+            let mut q_rows: Vec<Element<'_, Message>> = Vec::new();
+            for (i, j) in self.download_queue.iter().take(3).enumerate() {
+                let mut short = j.url.clone();
+                if short.chars().count() > 24 {
+                    short = format!("{}…", short.chars().take(23).collect::<String>());
+                }
+                let mut btns: Vec<Element<'_, Message>> = Vec::new();
+                if i > 0 {
+                    btns.push(btn_tiny("↑", Message::MoveQueueUp(i)));
+                }
+                if i + 1 < qlen {
+                    btns.push(btn_tiny("↓", Message::MoveQueueDown(i)));
+                }
+                btns.push(btn_tiny("✕", Message::RemoveQueueItem(i)));
+                q_rows.push(
+                    row![
+                        text(format!("{}. {}", i + 1, short))
+                            .size(11)
+                            .color(pal().dim),
+                        space::horizontal(),
+                        row(btns).spacing(2),
+                    ]
+                    .spacing(4)
+                    .align_y(iced::Center)
+                    .into(),
+                );
+            }
+            if qlen > 3 {
+                q_rows.push(
+                    text(format!("… và {} mục nữa", qlen - 3))
+                        .size(10)
+                        .color(pal().dim)
+                        .into(),
+                );
+            }
+            column![
+                row![
+                    text(format!("Hàng đợi: {qlen} mục (tự lưu)"))
+                        .size(11)
+                        .color(pal().muted)
+                        .font(bold()),
+                    space::horizontal(),
+                    btn_small_secondary("Xoá hết", Message::ClearQueue),
+                ]
+                .align_y(iced::Center),
+                column(q_rows).spacing(2),
+            ]
+            .spacing(3)
+            .into()
+        };
+        let history_el: Element<'_, Message> = if self.download_history.is_empty() {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        } else {
+            let items: Vec<Element<'_, Message>> = self
+                .download_history
+                .iter()
+                .take(3)
+                .map(|it| {
+                    let (icon, color) = match it.status.as_str() {
+                        "ok" => ("✓", pal().success),
+                        "cancelled" => ("■", pal().warn),
+                        _ => ("❌", pal().danger),
+                    };
+                    let mut lab = it.label.clone();
+                    if lab.chars().count() > 22 {
+                        lab = format!("{}…", lab.chars().take(21).collect::<String>());
+                    }
+                    text(format!("{icon} {lab} · {}", it.time))
+                        .size(10)
+                        .color(color)
+                        .into()
+                })
+                .collect();
+            column![
+                label_colored("LỊCH SỬ TẢI", pal().primary),
+                column(items).spacing(2),
+            ]
+            .spacing(3)
+            .into()
+        };
+        let (disk_label, disk_low) = free_disk_info();
+        let shutdown_el: Element<'_, Message> = if self.shutdown_pending {
+            row![
+                text("Máy sẽ tắt sau 60 giây.")
+                    .size(11)
+                    .color(pal().warn)
+                    .font(bold()),
+                space::horizontal(),
+                btn_small_danger("Huỷ tắt máy", Message::CancelShutdown),
+            ]
+            .align_y(iced::Center)
+            .into()
+        } else {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        };
+
+        let log_items: Vec<Element<'_, Message>> = self
+            .log
+            .iter()
+            .map(|line| {
+                text(line.as_str())
+                    .size(12)
+                    .color(log_color(line))
+                    .line_height(1.4)
+                    .into()
+            })
+            .collect();
+        let log_box: Element<'_, Message> = if log_items.is_empty() {
+            text("Chưa có hoạt động.").size(12).color(pal().dim).into()
+        } else {
+            scrollable(column(log_items).spacing(7).width(Length::Fill))
+                .height(Length::Fill)
+                .into()
+        };
+
+        container(
+            column![
+                row![
+                    label_colored("TRẠNG THÁI", pal().primary),
+                    space::horizontal(),
+                    row(action_btns).spacing(6).align_y(iced::Center),
+                ]
+                .align_y(iced::Center),
+                row![
+                    text(status).size(17).color(status_color).font(bold()),
+                    space::horizontal(),
+                    text(pct).size(24).color(pal().primary).font(bold()),
+                ]
+                .align_y(iced::Center),
+                progress_bar(0.0..=100.0, self.progress)
+                    .girth(7)
+                    .style(progress_style),
+                text(detail).size(12).color(pal().muted),
+                text(disk_label)
+                    .size(10)
+                    .color(if disk_low { pal().warn } else { pal().dim }),
+                shutdown_el,
+                queue_el,
+                history_el,
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                label_colored("NHẬT KÝ", pal().primary),
+                container(log_box).height(Length::Fill),
+            ]
+            .spacing(11),
+        )
+        .width(Length::FillPortion(4))
+        .height(Length::Fill)
+        .padding(20)
+        .style(card_style)
+        .into()
+    }
+
+    fn view_download(&self) -> Element<'_, Message> {
+        let mut options: Vec<Element<'_, Message>> = Vec::new();
+        if self.mode == 0 {
+            let labels = AUDIO_LABELS;
+            options.push(
+                row![
+                    format_pill(labels[0], 0, self.audio_format, false),
+                    format_pill(labels[1], 1, self.audio_format, false),
+                    format_pill(labels[2], 2, self.audio_format, false),
+                ]
+                .spacing(8)
+                .into(),
+            );
+            options.push(
+                row![
+                    format_pill(labels[3], 3, self.audio_format, false),
+                    format_pill(labels[4], 4, self.audio_format, false),
+                ]
+                .spacing(8)
+                .into(),
+            );
+        } else if !self.video_choices.is_empty() {
+            let mut idx = 0usize;
+            for chunk in self.video_choices.chunks(3) {
+                let mut row_items: Vec<Element<'static, Message>> = Vec::new();
+                for (lab, _fid) in chunk {
+                    row_items.push(format_pill(lab, idx, self.video_quality, true));
+                    idx += 1;
+                }
+                options.push(row(row_items).spacing(8).into());
+            }
+        } else {
+            let labels = VIDEO_LABELS;
+            options.push(
+                row![
+                    format_pill(labels[0], 0, self.video_quality, true),
+                    format_pill(labels[1], 1, self.video_quality, true),
+                    format_pill(labels[2], 2, self.video_quality, true),
+                ]
+                .spacing(8)
+                .into(),
+            );
+            options.push(
+                row![
+                    format_pill(labels[3], 3, self.video_quality, true),
+                    format_pill(labels[4], 4, self.video_quality, true),
+                    format_pill(labels[5], 5, self.video_quality, true),
+                ]
+                .spacing(8)
+                .into(),
+            );
+        }
+
+        let probe_el: Element<'_, Message> = if self.probe_title.is_empty() {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        } else {
+            container(
+                text(format!("✓ {}", self.probe_title))
+                    .size(12)
+                    .color(pal().primary)
+                    .font(bold()),
+            )
+            .padding([8, 11])
+            .width(Length::Fill)
+            .style(inner_card_style)
+            .into()
+        };
+
+        let subs_lang_el: Element<'_, Message> = if self.dl_subs {
+            row![
+                text("Ngôn ngữ phụ đề").size(11).color(pal().muted),
+                text_input("vi.*,en.*", &self.sub_langs)
+                    .on_input(Message::SubLangs)
+                    .padding([7, 10])
+                    .size(12)
+                    .style(input_style),
+            ]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into()
+        } else {
+            space::vertical().height(Length::Fixed(0.0)).into()
+        };
+
+        let link_card = card(column![
+            label("NGUỒN TẢI"),
+            text("Dán URL video hoặc playlist — tool tự động phân tích")
+                .size(14)
+                .color(pal().text)
+                .font(bold()),
+            row![
+                text_input("https://www.youtube.com/watch?v=…", &self.url)
+                    .on_input(Message::Url)
+                    .on_submit(Message::ProbeUrl)
+                    .padding([11, 13])
+                    .size(14)
+                    .style(input_style),
+                btn_secondary("Dán", Message::PasteUrl),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+            probe_el,
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            label("ĐỊNH DẠNG"),
+            row![
+                mode_pill("Nhạc", 0, self.mode),
+                mode_pill("Video", 1, self.mode),
+            ]
+            .spacing(6),
+            column(options).spacing(8),
+            label("TÙY CHỌN NÂNG CAO"),
+            row![
+                opt_check("Tải cả playlist", self.dl_playlist, Message::ToggleDlPlaylist),
+                opt_check("Cookie trình duyệt", self.dl_cookies, Message::ToggleDlCookies),
+            ]
+            .spacing(18),
+            row![
+                opt_check("Cắt quảng cáo (SponsorBlock)", self.dl_sponsorblock, Message::ToggleDlSponsor),
+                opt_check("Bỏ qua video đã tải", self.dl_archive, Message::ToggleDlArchive),
+            ]
+            .spacing(18),
+            row![
+                opt_check("Phụ đề + chapters (video)", self.dl_subs, Message::ToggleDlSubs),
+                opt_check("PO Token (YouTube)", self.dl_pot, Message::ToggleDlPot),
+            ]
+            .spacing(18),
+            subs_lang_el,
+            row![
+                opt_check("Tắt máy khi tải xong", self.dl_shutdown, Message::ToggleDlShutdown),
+                text("Hàng đợi & lịch sử tự lưu")
+                    .size(11)
+                    .color(pal().dim),
+            ]
+            .spacing(18)
+            .align_y(iced::Center),
+            row![
+                text_input("Proxy (vd socks5://127.0.0.1:1080)", &self.proxy_url)
+                    .on_input(Message::ProxyUrl)
+                    .padding([8, 11])
+                    .size(12)
+                    .style(input_style),
+                text_input("Tốc độ tối đa (vd 500K)", &self.limit_rate)
+                    .on_input(Message::LimitRate)
+                    .padding([8, 11])
+                    .size(12)
+                    .style(input_style),
+            ]
+            .spacing(8),
+            row![
+                btn_primary("Bắt đầu tải", Message::StartDownload),
+                btn_secondary("Mở thư mục tải", Message::OpenDownloads),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12));
+
+        let tips = card(column![
+            label("GHI CHÚ"),
+            tip_line("YouTube cần Deno để giải JS challenge — đã kèm sẵn trong backend."),
+            tip_line("MP3 cần FFmpeg — backend tự dùng bản đã cài, thiếu sẽ tự tải."),
+            tip_line("Hàng đợi & lịch sử tải tự lưu; ẩn xuống tray để chạy nền."),
+            tip_line("FLAC/WAV được chuyển từ nguồn lossy nên không tốt hơn bản gốc."),
+            tip_line("Video 4K/2K cần VLC để phát — file tải về nằm trong Toolbox Downloads."),
+        ]
+        .spacing(8));
+
+        self.two_col(
+            column![link_card, tips].spacing(14).into(),
+            self.view_activity(),
+        )
+    }
+
+    fn view_apps(&self) -> Element<'_, Message> {
+        let mut col1: Vec<Element<'_, Message>> = Vec::new();
+        let mut col2: Vec<Element<'_, Message>> = Vec::new();
+        for (group_key, group_label) in APP_GROUPS {
+            let mut group_rows: Vec<Element<'_, Message>> = Vec::new();
+            for (i, (name, _key, g)) in APPS.iter().enumerate() {
+                if *g == group_key {
+                    group_rows.push(app_row(i, name, self.apps[i]));
+                }
+            }
+            let block: Element<'_, Message> = column![
+                container(label_colored(group_label, pal().primary)).padding([4, 2]),
+                column(group_rows).spacing(2),
+            ]
+            .spacing(4)
+            .into();
+            if group_key == "browser" || group_key == "chat" {
+                col1.push(block);
+            } else {
+                col2.push(block);
+            }
+        }
+
+        let count = self.apps.iter().filter(|x| **x).count();
+        let apps_card = card(column![
+            label("ỨNG DỤNG CHÍNH THỨC"),
+            text("Tick ứng dụng cần tải — link lấy từ nguồn phát hành chính thức")
+                .size(13)
+                .color(pal().muted),
+            row![
+                column(col1).spacing(14).width(Length::FillPortion(1)),
+                column(col2).spacing(14).width(Length::FillPortion(1)),
+            ]
+            .spacing(18),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            row![
+                btn_primary(
+                    format!("Tải & cài đã chọn ({count})"),
+                    Message::DownloadApps
+                ),
+                btn_secondary("Chọn tất cả", Message::AppsSelectAll),
+                btn_secondary("Bỏ chọn", Message::AppsClear),
+                btn_secondary("Mở thư mục tải", Message::OpenAppsDir),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12));
+
+        let note = card(column![
+            label("GHI CHÚ"),
+            tip_line("File cài đặt được tải về rồi chạy — chỉ tick ứng dụng bạn tin dùng."),
+            tip_line("EVKey tải dạng zip portable, giải nén và chạy bản x64."),
+            tip_line("App đã có sẵn trong thư mục tải sẽ được dùng lại, không tải trùng."),
+        ]
+        .spacing(8));
+
+        self.two_col(
+            column![apps_card, note].spacing(14).into(),
+            self.view_activity(),
+        )
+    }
+
+    fn view_activate(&self) -> Element<'_, Message> {
+        let win_color = if !self.win_known {
+            pal().warn
+        } else if self.win_ok {
+            pal().success
+        } else {
+            pal().danger
+        };
+        let off_color = match self.off_ok {
+            Some(true) => pal().success,
+            Some(false) => pal().danger,
+            None => pal().warn,
+        };
+
+        let status_card = card(column![
+            row![
+                label("TRẠNG THÁI HIỆN TẠI"),
+                space::horizontal(),
+                btn_secondary("Kiểm tra lại", Message::RefreshStatus),
+            ]
+            .align_y(iced::Center),
+            container(
+                column({
+                    let mut items: Vec<Element<'_, Message>> = vec![
+                        status_row("Windows", &self.win_text, win_color),
+                        status_row("Office", &self.off_text, off_color),
+                    ];
+                    if !self.off_detail.is_empty() {
+                        items.push(
+                            text(self.off_detail.as_str())
+                                .size(11)
+                                .color(pal().dim)
+                                .into(),
+                        );
+                    }
+                    items
+                })
+                .spacing(9),
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(inner_card_style),
+            if self.is_admin {
+                tip_line("Đang chạy quyền Admin — có thể kích hoạt trực tiếp.")
+            } else {
+                tip_line(
+                    "Chưa chạy Admin — nếu MAS không tự hiện UAC, hãy mở app bằng quyền Admin.",
+                )
+            },
+        ]
+        .spacing(12));
+
+        let act_card = card(column![
+            label("KÍCH HOẠT BẢN QUYỀN"),
+            text("Dùng MAS (Microsoft Activation Scripts) — cần mạng và xác nhận UAC nếu được yêu cầu.")
+                .size(12)
+                .color(pal().muted),
+            action_row(
+                "Kích hoạt Windows vĩnh viễn qua HWID",
+                "Kích hoạt Windows",
+                Message::Activate("win"),
+                true,
+            ),
+            action_row(
+                "Kích hoạt Office 365/2019/2021/2024 qua Ohook",
+                "Kích hoạt Office",
+                Message::Activate("office"),
+                true,
+            ),
+            action_row(
+                "Kích hoạt đồng thời Windows + Office",
+                "Kích hoạt cả hai",
+                Message::Activate("both"),
+                false,
+            ),
+        ]
+        .spacing(12));
+
+        let office_rows: Vec<Element<'_, Message>> = OFFICE_VERSIONS
+            .iter()
+            .map(|(key, name, desc)| {
+                container(
+                    row![
+                        column![
+                            text(*name).size(13).color(pal().text).font(bold()),
+                            text(*desc).size(11).color(pal().muted),
+                        ]
+                        .spacing(2)
+                        .width(Length::Fill),
+                        btn_secondary("Tải về Desktop", Message::OfficeDownload(key)),
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Center),
+                )
+                .padding([9, 11])
+                .width(Length::Fill)
+                .style(inner_card_style)
+                .into()
+            })
+            .collect();
+
+        let office_card = card(column![
+            label("BỘ CÀI OFFICE CHÍNH HÃNG"),
+            text("Tải trực tiếp từ Microsoft CDN về Desktop (file .img — nhấp đúp để gắn ổ ảo rồi chạy Setup.exe)")
+                .size(12)
+                .color(pal().muted),
+            column(office_rows).spacing(8),
+        ]
+        .spacing(12));
+
+        self.two_col(
+            column![status_card, act_card, office_card]
+                .spacing(14)
+                .into(),
+            self.view_activity(),
+        )
+    }
+
+    fn view_tweaks(&self) -> Element<'_, Message> {
+        let rows: Vec<Element<'_, Message>> = TWEAKS
+            .iter()
+            .enumerate()
+            .map(|(i, (_id, name, _))| tweak_row(i, name, self.tweaks[i]))
+            .collect();
+
+        let tweak_card = card(column![
+            label("TÙY CHỌN HỆ THỐNG"),
+            text("Registry được snapshot trước khi sửa để có thể hoàn tác. Cần quyền Admin.")
+                .size(12)
+                .color(pal().muted),
+            column(rows).spacing(2),
+            container(
+                checkbox(self.restore_point)
+                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
+                    .on_toggle(|_| Message::ToggleRestorePoint)
+                    .size(16)
+                    .text_size(13)
+                    .style(checkbox_style),
+            )
+            .padding([4, 2]),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            row![
+                btn_primary("Áp dụng đã chọn", Message::ApplyTweaks),
+                btn_secondary("Hoàn tác", Message::UndoTweaks),
+                btn_secondary("Tạo Restore Point", Message::RestorePoint),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12));
+
+        let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
+        for p in &self.restore_points {
+            let seq = p.seq;
+            let selected = self.restore_selected == Some(seq);
+            let desc = if p.description.trim().is_empty() {
+                "(không mô tả)"
+            } else {
+                p.description.trim()
+            };
+            let label_text = format!("#{} · {} · {}", p.seq, desc, p.time);
+            rp_rows.push(
+                container(
+                    checkbox(selected)
+                        .label(label_text)
+                        .on_toggle(move |_| Message::SelectRestorePoint(seq))
+                        .size(15)
+                        .text_size(12)
+                        .style(checkbox_style),
+                )
+                .padding([4, 6])
+                .width(Length::Fill)
+                .style(row_style)
+                .into(),
+            );
+        }
+        let rp_body: Element<'_, Message> = if !self.restore_error.is_empty() {
+            text(self.restore_error.as_str())
+                .size(12)
+                .color(pal().danger)
+                .into()
+        } else if rp_rows.is_empty() {
+            text("Chưa có điểm khôi phục nào — bật System Protection hoặc bấm Tạo Restore Point (cần Admin).")
+                .size(12)
+                .color(pal().muted)
+                .into()
+        } else {
+            let h = (rp_rows.len() as f32 * 31.0).clamp(36.0, 140.0);
+            scrollable(column(rp_rows).spacing(3).width(Length::Fill))
+                .height(Length::Fixed(h))
+                .into()
+        };
+        let restore_card = card(column![
+            row![
+                label("ĐIỂM KHÔI PHỤC HỆ THỐNG"),
+                space::horizontal(),
+                btn_secondary("Tải lại", Message::RefreshRestorePoints),
+            ]
+            .align_y(iced::Center),
+            text("Windows System Restore — chọn 1 điểm rồi khôi phục (cần quyền Admin; máy sẽ khởi động lại).")
+                .size(12)
+                .color(pal().muted),
+            rp_body,
+            row![btn_danger(
+                "Khôi phục về điểm đã chọn",
+                Message::ApplyRestorePoint
+            )]
+            .spacing(8),
+        ]
+        .spacing(10));
+
+        let tools_card = card(column![
+            label("CÔNG CỤ THÊM"),
+            action_row(
+                "Quét các phân vùng EFI/Recovery đang gắn chữ cái ổ",
+                "Quét ổ EFI",
+                Message::EfiScan,
+                false,
+            ),
+            action_row(
+                "Ẩn chữ cái ổ EFI/Recovery (mountvol /D — không xoá dữ liệu)",
+                "Ẩn ổ EFI/Recovery",
+                Message::EfiHide,
+                false,
+            ),
+            action_row(
+                "Dọn cache Windows Update (dừng dịch vụ, xoá cache, chạy lại)",
+                "Dọn cache WU",
+                Message::WuClean,
+                false,
+            ),
+        ]
+        .spacing(10));
+
+        let mut left: Vec<Element<'_, Message>> = Vec::new();
+        if let Some(kind) = self.confirm_action {
+            left.push(confirm_banner(kind));
+        }
+        left.push(tweak_card);
+        left.push(restore_card);
+        left.push(tools_card);
+        self.two_col(
+            column(left).spacing(14).into(),
+            self.view_activity(),
+        )
+    }
+
+    fn view_vnu(&self) -> Element<'_, Message> {
+        let login_card = card(column![
+            label("ĐĂNG NHẬP HỆ THỐNG ĐĂNG KÝ"),
+            field_label("LINK ĐĂNG KÝ"),
+            text_input("https://dangkyhoc.vnu.edu.vn/dang-nhap", &self.vnu_url)
+                .on_input(Message::VnuUrl)
+                .padding([10, 12])
+                .size(13)
+                .style(input_style),
+            row![
+                column![
+                    field_label("TÀI KHOẢN"),
+                    text_input("Mã sinh viên / tài khoản", &self.vnu_user)
+                        .on_input(Message::VnuUser)
+                        .padding([10, 12])
+                        .size(13)
+                        .style(input_style),
+                ]
+                .spacing(5)
+                .width(Length::FillPortion(1)),
+                column![
+                    field_label("MẬT KHẨU"),
+                    text_input("••••••••", &self.vnu_pw)
+                        .on_input(Message::VnuPw)
+                        .secure(true)
+                        .on_submit(Message::VnuLogin)
+                        .padding([10, 12])
+                        .size(13)
+                        .style(input_style),
+                ]
+                .spacing(5)
+                .width(Length::FillPortion(1)),
+            ]
+            .spacing(10),
+            row![
+                btn_primary("Đăng nhập", Message::VnuLogin),
+                btn_secondary("Mở trang đăng ký", Message::VnuOpen),
+                btn_secondary("Xoá phiên", Message::VnuClear),
+            ]
+            .spacing(8),
+            tip_line("Chỉ tự động điền form và đăng nhập — không tự động đăng ký học phần."),
+        ]
+        .spacing(11));
+
+        let import_card = card(column![
+            label("BẢNG LỚP ĐÃ CHỌN"),
+            text("Mở trang \"Chọn môn học toàn trường\", nhấn Ctrl+S lưu HTML rồi trỏ tới file đó.")
+                .size(12)
+                .color(pal().muted),
+            row![
+                text_input("C:\\Users\\…\\Downloads\\bảng lớp.html", &self.vnu_html_path)
+                    .on_input(Message::VnuHtmlPath)
+                    .on_submit(Message::VnuImport)
+                    .padding([10, 12])
+                    .size(13)
+                    .style(input_style),
+                btn_secondary("Chọn file…", Message::PickVnuHtml),
+                btn_primary("Đọc bảng lớp", Message::VnuImport),
+            ]
+            .spacing(8)
+            .align_y(iced::Center),
+        ]
+        .spacing(11));
+
+        let report_text = if self.vnu_report.is_empty() {
+            "Chưa có dữ liệu. Đọc bảng lớp HTML để xem báo cáo trùng lịch, trùng mã học phần và tổng tín chỉ."
+                .to_string()
+        } else {
+            self.vnu_report.clone()
+        };
+        let report_card = card(column![
+            label("BÁO CÁO"),
+            container(
+                scrollable(
+                    text(report_text)
+                        .size(12)
+                        .color(if self.vnu_report.is_empty() { pal().dim } else { pal().text })
+                        .line_height(1.45)
+                )
+                .height(Length::Fixed(230.0))
+                .width(Length::Fill)
+            )
+            .padding(14)
+            .width(Length::Fill)
+            .style(inner_card_style),
+        ]
+        .spacing(10));
+
+        self.two_col(
+            column![login_card, import_card, report_card]
+                .spacing(14)
+                .into(),
+            self.view_activity(),
+        )
+    }
+
+    fn two_col<'a>(
+        &'a self,
+        left: Element<'a, Message>,
+        right: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        row![
+            container(scrollable(left).height(Length::Fill))
+                .width(Length::FillPortion(8))
+                .height(Length::Fill),
+            container(right)
+                .width(Length::FillPortion(4))
+                .height(Length::Fill),
+        ]
+        .spacing(16)
+        .height(Length::Fill)
+        .padding([12, 0])
+        .into()
+    }
+}
+
+// ── Small components ───────────────────────────────────────────────────────
+fn bold() -> Font {
+    Font {
+        weight: iced::font::Weight::Bold,
+        ..Default::default()
+    }
+}
+
+struct BridgeProc {
+    child: Child,
+    stdin: ChildStdin,
+    reader: BufReader<ChildStdout>,
+}
+
+fn bundled_python() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        while let Some(d) = dir {
+            for cand in [
+                d.join("runtime").join("python").join("python.exe"),
+                d.join("source-code")
+                    .join("runtime")
+                    .join("python")
+                    .join("python.exe"),
+            ] {
+                if cand.exists() {
+                    return Some(cand);
+                }
+            }
+            dir = d.parent();
+        }
+    }
+    None
+}
+
+fn spawn_bridge_proc() -> Result<BridgeProc, String> {
+    let py = std::env::var("TOOLBOX_PYTHON")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(bundled_python)
+        .unwrap_or_else(|| PathBuf::from("python"));
+    let script = backend_script();
+    let mut child = Command::new(&py)
+        .args(["-B", "-X", "utf8", &script, "--bridge"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()
+        .map_err(|e| format!("Không chạy được Python backend: {e}"))?;
+    BACKEND_PID.store(child.id(), Ordering::Relaxed);
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Không mở được stdin của bridge".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Không mở được stdout của bridge".to_string())?;
+    Ok(BridgeProc {
+        child,
+        stdin,
+        reader: BufReader::new(stdout),
+    })
+}
+
+fn bridge_fail_line(msg: &str) -> String {
+    json!({ "__bridge_fail__": msg }).to_string()
+}
+
+// Worker sở hữu MỘT tiến trình Python thường trú (`toolbox... --bridge`).
+// Gửi request tuần tự, đọc từng dòng stdout tới sentinel `{"__bridge_end__": true}`.
+// Nếu Python chết giữa chừng: báo lỗi cho UI và tự spawn lại ở request kế tiếp.
+fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
+    let mut proc = spawn_bridge_proc().ok();
+    while let Ok(req) = cmd_rx.recv() {
+        if proc.is_none() {
+            match spawn_bridge_proc() {
+                Ok(p) => proc = Some(p),
+                Err(e) => {
+                    let _ = line_tx.send(bridge_fail_line(&e));
+                    continue;
+                }
+            }
+        }
+        let mut sent = false;
+        let mut send_err: Option<String> = None;
+        for _ in 0..2 {
+            if proc.is_none() {
+                match spawn_bridge_proc() {
+                    Ok(p) => proc = Some(p),
+                    Err(e) => {
+                        send_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            let p = proc.as_mut().unwrap();
+            let ok = writeln!(p.stdin, "{req}")
+                .and_then(|_| p.stdin.flush())
+                .is_ok();
+            if ok {
+                sent = true;
+                break;
+            }
+            if let Some(mut bad) = proc.take() {
+                let _ = bad.child.kill();
+                let _ = bad.child.wait();
+            }
+        }
+        if !sent {
+            let msg =
+                send_err.unwrap_or_else(|| "Không ghi được lệnh tới Python bridge".into());
+            let _ = line_tx.send(bridge_fail_line(&msg));
+            continue;
+        }
+        let mut done = false;
+        let mut failure: Option<String> = None;
+        loop {
+            let p = proc.as_mut().unwrap();
+            let mut line = String::new();
+            match p.reader.read_line(&mut line) {
+                Ok(0) => {
+                    failure = Some("Tiến trình Python bridge dừng bất ngờ".into());
+                    break;
+                }
+                Ok(_) => {
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if trimmed.starts_with("{\"__bridge_end__\"") {
+                        done = true;
+                        let _ = line_tx.send("__DONE__".to_string());
+                        break;
+                    }
+                    if line_tx.send(trimmed.to_string()).is_err() {
+                        if let Some(mut bad) = proc.take() {
+                            let _ = bad.child.kill();
+                            let _ = bad.child.wait();
+                        }
+                        return;
+                    }
+                }
+                Err(e) => {
+                    failure = Some(format!("Đọc stdout Python lỗi: {e}"));
+                    break;
+                }
+            }
+        }
+        if !done {
+            if let Some(mut bad) = proc.take() {
+                let _ = bad.child.kill();
+                let _ = bad.child.wait();
+            }
+            let _ = line_tx.send(bridge_fail_line(
+                failure.as_deref().unwrap_or("Bridge Python dừng bất ngờ"),
+            ));
+        }
+    }
+    if let Some(mut p) = proc.take() {
+        let _ = p.child.kill();
+        let _ = p.child.wait();
+    }
+}
+
+static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
+static DARK_MODE: AtomicBool = AtomicBool::new(false);
+
+fn load_theme_pref() -> bool {
+    let st = load_settings_value();
+    if let Some(dark) = st["dark"].as_bool() {
+        return dark;
+    }
+    std::fs::read_to_string(app_source_dir().join("ui_theme.txt"))
+        .map(|s| s.trim().eq_ignore_ascii_case("dark"))
+        .unwrap_or(false)
+}
+
+fn keyboard_shortcut(event: iced::keyboard::Event) -> Message {
+    match event {
+        iced::keyboard::Event::KeyPressed {
+            key, modifiers, ..
+        } if modifiers.control() => match key.as_ref() {
+            iced::keyboard::Key::Character("1") => Message::Tab(0),
+            iced::keyboard::Key::Character("2") => Message::Tab(1),
+            iced::keyboard::Key::Character("3") => Message::Tab(2),
+            iced::keyboard::Key::Character("4") => Message::Tab(3),
+            iced::keyboard::Key::Character("5") => Message::Tab(4),
+            iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("s") => Message::SaveLog,
+            iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("d") => {
+                Message::ToggleTheme
+            }
+            _ => Message::Noop,
+        },
+        _ => Message::Noop,
+    }
+}
+
+fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
+    if root_pid == 0 {
+        return false;
+    }
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut std::ffi::c_void;
+        fn Process32FirstW(
+            snap: *mut std::ffi::c_void,
+            entry: *mut ProcessEntry32W,
+        ) -> i32;
+        fn Process32NextW(
+            snap: *mut std::ffi::c_void,
+            entry: *mut ProcessEntry32W,
+        ) -> i32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    }
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(h: *mut std::ffi::c_void) -> i32;
+        fn NtResumeProcess(h: *mut std::ffi::c_void) -> i32;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 0x2;
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap as isize == -1 {
+            return false;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                pairs.push((entry.th32_parent_process_id, entry.th32_process_id));
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        let mut tree: Vec<u32> = Vec::new();
+        let mut stack = vec![root_pid];
+        while let Some(pid) = stack.pop() {
+            if tree.contains(&pid) {
+                continue;
+            }
+            tree.push(pid);
+            for &(ppid, child) in &pairs {
+                if ppid == pid && !tree.contains(&child) {
+                    stack.push(child);
+                }
+            }
+        }
+        let order: Vec<u32> = if pause {
+            tree.into_iter().rev().collect()
+        } else {
+            tree
+        };
+        for pid in order {
+            let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+            if h.is_null() {
+                continue;
+            }
+            if pause {
+                NtSuspendProcess(h);
+            } else {
+                NtResumeProcess(h);
+            }
+            CloseHandle(h);
+        }
+        true
+    }
+}
+
+fn elevate_current_process() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut std::ffi::c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_cmd: i32,
+        ) -> *mut std::ffi::c_void;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let file: Vec<u16> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let op: Vec<u16> = std::ffi::OsStr::new("runas")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    (ret as isize) > 32
+}
+
+#[repr(C)]
+struct WinSystemTime {
+    year: u16,
+    month: u16,
+    day_of_week: u16,
+    day: u16,
+    hour: u16,
+    minute: u16,
+    second: u16,
+    milliseconds: u16,
+}
+
+fn local_time_parts() -> (u16, u16, u16, u16, u16, u16) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetLocalTime(lpSystemTime: *mut WinSystemTime);
+    }
+    let mut st = WinSystemTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        milliseconds: 0,
+    };
+    unsafe {
+        GetLocalTime(&mut st);
+    }
+    (st.year, st.month, st.day, st.hour, st.minute, st.second)
+}
+
+fn timestamp() -> String {
+    let (y, mo, d, h, mi, s) = local_time_parts();
+    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+}
+
+fn timestamp_compact() -> String {
+    let (y, mo, d, h, mi, s) = local_time_parts();
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+}
+
+fn app_source_dir() -> PathBuf {
+    let script = backend_script();
+    PathBuf::from(&script)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."))
+        })
+}
+
+const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+fn rotate_log_if_needed(dir: &std::path::Path, path: &std::path::Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() >= LOG_MAX_BYTES {
+            let _ = std::fs::remove_file(dir.join("toolbox.log.3"));
+            let _ = std::fs::rename(dir.join("toolbox.log.2"), dir.join("toolbox.log.3"));
+            let _ = std::fs::rename(dir.join("toolbox.log.1"), dir.join("toolbox.log.2"));
+            let _ = std::fs::rename(path, dir.join("toolbox.log.1"));
+        }
+    }
+}
+
+fn append_log_file(line: &str) {
+    let dir = app_source_dir().join("logs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("toolbox.log");
+    rotate_log_if_needed(&dir, &path);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "[{}] {}", timestamp(), line);
+    }
+}
+
+fn settings_path() -> PathBuf {
+    app_source_dir().join("settings.json")
+}
+
+fn queue_path() -> PathBuf {
+    app_source_dir().join("queue.json")
+}
+
+fn history_path() -> PathBuf {
+    app_source_dir().join("history.json")
+}
+
+fn strip_bom(text: String) -> String {
+    text.trim_start_matches('\u{feff}').to_string()
+}
+
+fn load_settings_value() -> Value {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .map(strip_bom)
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn load_queue() -> VecDeque<DlJob> {
+    let mut q = VecDeque::new();
+    if let Ok(text) = std::fs::read_to_string(queue_path()) {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&strip_bom(text)) {
+            for v in arr {
+                if let Some(job) = DlJob::from_json(&v) {
+                    q.push_back(job);
+                }
+            }
+        }
+    }
+    q
+}
+
+fn load_history() -> Vec<HistoryItem> {
+    let mut out = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(history_path()) {
+        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&strip_bom(text)) {
+            for v in arr {
+                out.push(HistoryItem {
+                    label: v["label"].as_str().unwrap_or("").to_string(),
+                    url: v["url"].as_str().unwrap_or("").to_string(),
+                    status: v["status"].as_str().unwrap_or("error").to_string(),
+                    time: v["time"].as_str().unwrap_or("").to_string(),
+                });
+            }
+        }
+    }
+    out.truncate(30);
+    out
+}
+
+fn time_hm() -> (u16, u16, u16) {
+    let (_, _, _, h, mi, s) = local_time_parts();
+    (h, mi, s)
+}
+
+// ── Single instance ─────────────────────────────────────────────────────
+static SINGLE_MUTEX: AtomicIsize = AtomicIsize::new(0);
+
+fn acquire_single_instance() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attrs: *mut std::ffi::c_void, owner: i32, name: *const u16) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    }
+    let name: Vec<u16> = "Local\\ToolboxRustSingleInstance\0".encode_utf16().collect();
+    let h = unsafe { CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr()) };
+    if h.is_null() {
+        return true;
+    }
+    let exists = unsafe { GetLastError() } == 183;
+    if exists {
+        unsafe { CloseHandle(h) };
+        if let Some(hwnd) = find_main_window(false) {
+            unsafe {
+                ShowWindow(hwnd, 9);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        false
+    } else {
+        SINGLE_MUTEX.store(h as isize, Ordering::Relaxed);
+        true
+    }
+}
+
+fn release_single_instance() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+    }
+    let h = SINGLE_MUTEX.swap(0, Ordering::Relaxed) as *mut std::ffi::c_void;
+    if !h.is_null() {
+        unsafe { CloseHandle(h) };
+    }
+}
+
+// ── Win32: tìm cửa sổ chính, ẩn/khôi phục, tray icon ────────────────────
+type Hwnd = *mut std::ffi::c_void;
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumWindows(cb: unsafe extern "system" fn(Hwnd, isize) -> i32, lparam: isize) -> i32;
+    fn GetWindowTextW(hwnd: Hwnd, buf: *mut u16, max: i32) -> i32;
+    fn GetWindowTextLengthW(hwnd: Hwnd) -> i32;
+    fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+    fn GetWindowRect(hwnd: Hwnd, rect: *mut WinRect) -> i32;
+    fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
+    fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+}
+
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+fn window_title(hwnd: Hwnd) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+fn window_area_ok(hwnd: Hwnd) -> bool {
+    let mut rc = WinRect::default();
+    unsafe { GetWindowRect(hwnd, &mut rc) };
+    (rc.right - rc.left) > 300 && (rc.bottom - rc.top) > 200
+}
+
+struct FindCtx {
+    skip_self: bool,
+    found: Option<Hwnd>,
+}
+
+unsafe extern "system" fn find_window_cb(hwnd: Hwnd, lparam: isize) -> i32 {
+    unsafe {
+        let ctx = &mut *(lparam as *mut FindCtx);
+        if ctx.found.is_some() {
+            return 1;
+        }
+        // Tìm cửa sổ instance khác thì phải đang hiển thị; tìm cửa sổ của
+        // chính mình (kể cả đang ẩn xuống tray) thì không cần visible.
+        if ctx.skip_self && IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let me = std::process::id();
+        if ctx.skip_self && pid == me {
+            return 1;
+        }
+        if !ctx.skip_self && pid != me {
+            return 1;
+        }
+        if window_title(hwnd) == "Toolbox" && window_area_ok(hwnd) {
+            ctx.found = Some(hwnd);
+            return 0;
+        }
+        1
+    }
+}
+
+fn find_main_window(skip_self: bool) -> Option<Hwnd> {
+    let mut ctx = FindCtx {
+        skip_self,
+        found: None,
+    };
+    unsafe { EnumWindows(find_window_cb, &mut ctx as *mut FindCtx as isize) };
+    ctx.found
+}
+
+fn hide_main_window() {
+    if let Some(hwnd) = find_main_window(false) {
+        unsafe { ShowWindow(hwnd, 0) };
+    }
+}
+
+fn restore_main_window() {
+    if let Some(hwnd) = find_main_window(false) {
+        unsafe {
+            ShowWindow(hwnd, 9);
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+mod tray {
+    use super::Hwnd;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::Mutex;
+
+    const WM_TRAY: u32 = 0x8001;
+    const WM_TRAY_NOTIFY: u32 = 0x8002;
+    const WM_COMMAND: u32 = 0x0111;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const NIM_ADD: u32 = 0;
+    const NIM_MODIFY: u32 = 1;
+    const NIF_MESSAGE: u32 = 0x1;
+    const NIF_ICON: u32 = 0x2;
+    const NIF_TIP: u32 = 0x4;
+    const NIF_INFO: u32 = 0x10;
+    const NIIF_INFO: u32 = 0x1;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const TPM_BOTTOMALIGN: u32 = 0x0020;
+
+    static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+    static PENDING_NOTIFY: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        hwnd: Hwnd,
+        uid: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: *mut c_void,
+        sz_tip: [u16; 128],
+        dw_state: u32,
+        dw_state_mask: u32,
+        sz_info: [u16; 256],
+        u_version: u32,
+        sz_info_title: [u16; 64],
+        dw_info_flags: u32,
+        guid_item: Guid,
+        h_balloon_icon: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct WndClassExW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: *mut c_void,
+        h_icon: *mut c_void,
+        h_cursor: *mut c_void,
+        hbr_background: *mut c_void,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct WinPoint {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct WinMsg {
+        hwnd: Hwnd,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        time: u32,
+        pt: WinPoint,
+        lprivate: u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterClassExW(wc: *const WndClassExW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: Hwnd,
+            menu: *mut c_void,
+            instance: *mut c_void,
+            param: *mut c_void,
+        ) -> Hwnd;
+        fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetMessageW(msg: *mut WinMsg, hwnd: Hwnd, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const WinMsg) -> i32;
+        fn DispatchMessageW(msg: *const WinMsg) -> isize;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
+        fn CreatePopupMenu() -> *mut c_void;
+        fn AppendMenuW(menu: *mut c_void, flags: u32, id: usize, text: *const u16) -> i32;
+        fn TrackPopupMenu(
+            menu: *mut c_void,
+            flags: u32,
+            x: i32,
+            y: i32,
+            reserved: i32,
+            hwnd: Hwnd,
+            rect: *const c_void,
+        ) -> i32;
+        fn DestroyMenu(menu: *mut c_void) -> i32;
+        fn GetCursorPos(pt: *mut WinPoint) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+        fn LoadIconW(instance: *mut c_void, name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn Shell_NotifyIconW(msg: u32, data: *mut NotifyIconDataW) -> i32;
+        fn ExtractIconW(instance: *mut c_void, file: *const u16, index: u32) -> *mut c_void;
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn base_nid(hwnd: Hwnd, icon: *mut c_void) -> NotifyIconDataW {
+        NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            uid: 1,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            u_callback_message: WM_TRAY,
+            h_icon: icon,
+            sz_tip: {
+                let mut tip = [0u16; 128];
+                for (i, ch) in "Toolbox".encode_utf16().enumerate() {
+                    if i < 127 {
+                        tip[i] = ch;
+                    }
+                }
+                tip
+            },
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0u16; 256],
+            u_version: 0,
+            sz_info_title: [0u16; 64],
+            dw_info_flags: 0,
+            guid_item: Guid {
+                data1: 0,
+                data2: 0,
+                data3: 0,
+                data4: [0u8; 8],
+            },
+            h_balloon_icon: std::ptr::null_mut(),
+        }
+    }
+
+    unsafe fn show_menu(hwnd: Hwnd) {
+    unsafe {
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
+            let open = wide("Mở Toolbox");
+            let quit = wide("Thoát");
+            AppendMenuW(menu, 0, 1, open.as_ptr());
+            AppendMenuW(menu, 0x800, 0, std::ptr::null());
+            AppendMenuW(menu, 0, 2, quit.as_ptr());
+            let mut pt = WinPoint { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(hwnd);
+            TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                pt.x,
+                pt.y,
+                0,
+                hwnd,
+                std::ptr::null(),
+            );
+            PostMessageW(hwnd, 0x0000, 0, 0);
+            DestroyMenu(menu);
+        }
+    }
+
+    unsafe fn show_balloon(hwnd: Hwnd) {
+    unsafe {
+            let payload = match PENDING_NOTIFY.lock() {
+                Ok(mut g) => g.take(),
+                Err(_) => None,
+            };
+            let Some((title, body)) = payload else {
+                return;
+            };
+            let mut nid = base_nid(hwnd, std::ptr::null_mut());
+            nid.u_flags = NIF_INFO;
+            for (i, ch) in title.encode_utf16().enumerate() {
+                if i < 63 {
+                    nid.sz_info_title[i] = ch;
+                }
+            }
+            for (i, ch) in body.encode_utf16().enumerate() {
+                if i < 255 {
+                    nid.sz_info[i] = ch;
+                }
+            }
+            nid.dw_info_flags = NIIF_INFO;
+            Shell_NotifyIconW(NIM_MODIFY, &mut nid);
+        }
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+    unsafe {
+            match msg {
+                WM_TRAY => {
+                    let ev = (lparam & 0xFFFF) as u32;
+                    if ev == WM_LBUTTONDBLCLK {
+                        super::restore_main_window();
+                    } else if ev == WM_RBUTTONUP {
+                        show_menu(hwnd);
+                    }
+                    0
+                }
+                WM_TRAY_NOTIFY => {
+                    show_balloon(hwnd);
+                    0
+                }
+                WM_COMMAND => {
+                    let id = wparam & 0xFFFF;
+                    if id == 1 {
+                        super::restore_main_window();
+                    } else if id == 2 {
+                        if let Some(main) = super::find_main_window(false) {
+                            PostMessageW(main, 0x0010, 0, 0);
+                        }
+                    }
+                    0
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+    }
+
+    pub fn start() {
+        std::thread::spawn(|| unsafe {
+            let hinst = GetModuleHandleW(std::ptr::null());
+            let class_name = wide("ToolboxTrayWnd");
+            let window_name = wide("Toolbox Tray");
+            let wc = WndClassExW {
+                cb_size: std::mem::size_of::<WndClassExW>() as u32,
+                style: 0,
+                lpfn_wnd_proc: Some(wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: hinst,
+                h_icon: std::ptr::null_mut(),
+                h_cursor: std::ptr::null_mut(),
+                hbr_background: std::ptr::null_mut(),
+                lpsz_menu_name: std::ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: std::ptr::null_mut(),
+            };
+            RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                window_name.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinst,
+                std::ptr::null_mut(),
+            );
+            if hwnd.is_null() {
+                return;
+            }
+            let icon = if let Ok(exe) = std::env::current_exe() {
+                let exe_w = wide(&exe.to_string_lossy());
+                let h = ExtractIconW(hinst, exe_w.as_ptr(), 0);
+                if h.is_null() || h as isize == 1 {
+                    std::ptr::null_mut()
+                } else {
+                    h
+                }
+            } else {
+                std::ptr::null_mut()
+            };
+            let icon = if icon.is_null() {
+                let h = LoadIconW(hinst, 1 as *const u16);
+                if h.is_null() {
+                    LoadIconW(std::ptr::null_mut(), 32512 as *const u16)
+                } else {
+                    h
+                }
+            } else {
+                icon
+            };
+            let mut nid = base_nid(hwnd, icon);
+            if Shell_NotifyIconW(NIM_ADD, &mut nid) == 0 {
+                return;
+            }
+            TRAY_HWND.store(hwnd as isize, Ordering::Relaxed);
+            let mut msg: WinMsg = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Shell_NotifyIconW(2, &mut nid);
+            TRAY_HWND.store(0, Ordering::Relaxed);
+        });
+    }
+
+    pub fn is_ready() -> bool {
+        TRAY_HWND.load(Ordering::Relaxed) != 0
+    }
+
+    pub fn notify(title: &str, body: &str) {
+        let hwnd = TRAY_HWND.load(Ordering::Relaxed);
+        if hwnd == 0 {
+            return;
+        }
+        if let Ok(mut g) = PENDING_NOTIFY.lock() {
+            *g = Some((title.to_string(), body.to_string()));
+        }
+        unsafe {
+            PostMessageW(hwnd as Hwnd, WM_TRAY_NOTIFY, 0, 0);
+        }
+    }
+}
+
+// ── Hủy tải / tắt máy / dung lượng ổ đĩa ───────────────────────────────
+fn kill_process_tree(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .creation_flags(0x0800_0000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success() || s.code() == Some(128))
+        .unwrap_or(false)
+}
+
+fn schedule_shutdown() -> bool {
+    Command::new("shutdown")
+        .args(["/s", "/t", "60", "/c", "Toolbox: tat may sau 60 giay"])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn abort_shutdown() -> bool {
+    Command::new("shutdown")
+        .args(["/a"])
+        .creation_flags(0x0800_0000)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn free_disk_info() -> (String, bool) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            free_avail: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+    let dir = app_source_dir().join("Toolbox Downloads");
+    let w: Vec<u16> = dir
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut avail: u64 = 0;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    if ok == 0 {
+        return ("Ổ đĩa: không đọc được dung lượng trống".to_string(), false);
+    }
+    let gb = avail as f64 / (1024.0 * 1024.0 * 1024.0);
+    (
+        format!("Ổ đĩa trống: {gb:.1} GB"),
+        gb < 1.0,
+    )
+}
+
+const BACKEND_FILE: &str = "toolbox_backend.py";
+
+fn backend_script() -> String {
+    if let Ok(home) = std::env::var("TOOLBOX_HOME") {
+        let home = PathBuf::from(&home);
+        for cand in [home.join(BACKEND_FILE), home.join("source-code").join(BACKEND_FILE)] {
+            if cand.exists() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent();
+        while let Some(d) = dir {
+            for cand in [
+                d.join(BACKEND_FILE),
+                d.join("source-code").join(BACKEND_FILE),
+            ] {
+                if cand.exists() {
+                    return cand.to_string_lossy().into_owned();
+                }
+            }
+            dir = d.parent();
+        }
+    }
+    BACKEND_FILE.to_string()
+}
+
+fn label(s: &str) -> Element<'static, Message> {
+    label_colored(s, pal().primary)
+}
+
+fn label_colored(s: &str, color: Color) -> Element<'static, Message> {
+    text(s.to_string()).size(10).color(color).font(bold()).into()
+}
+
+fn field_label(s: &'static str) -> Element<'static, Message> {
+    text(s).size(11).color(pal().muted).font(bold()).into()
+}
+
+fn tip_line(s: &str) -> Element<'static, Message> {
+    row![
+        text("•").size(12).color(pal().dim),
+        text(s.to_string()).size(12).color(pal().muted).line_height(1.35),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn app_row(i: usize, name: &str, checked: bool) -> Element<'static, Message> {
+    container(
+        checkbox(checked)
+            .label(name.to_string())
+            .on_toggle(move |_| Message::ToggleApp(i))
+            .size(16)
+            .text_size(13)
+            .style(checkbox_style),
+    )
+    .padding([5, 6])
+    .width(Length::Fill)
+    .style(row_style)
+    .into()
+}
+
+fn opt_check<'a>(
+    label: &'static str,
+    checked: bool,
+    on_toggle: Message,
+) -> Element<'a, Message> {
+    checkbox(checked)
+        .label(label)
+        .on_toggle(move |_| on_toggle.clone())
+        .size(15)
+        .text_size(12)
+        .style(checkbox_style)
+        .into()
+}
+
+fn tweak_row(i: usize, name: &str, checked: bool) -> Element<'static, Message> {
+    container(
+        row![
+            checkbox(checked)
+                .on_toggle(move |_| Message::ToggleTweak(i))
+                .size(16)
+                .style(checkbox_style),
+            text(name.to_string()).size(13).color(pal().text),
+        ]
+        .spacing(10)
+        .align_y(iced::Center),
+    )
+    .padding([7, 8])
+    .width(Length::Fill)
+    .style(row_style)
+    .into()
+}
+
+fn status_row(name: &str, value: &str, color: Color) -> Element<'static, Message> {
+    row![
+        dot(color),
+        text(name.to_string()).size(13).color(pal().text).font(bold()),
+        space::horizontal(),
+        text(value.to_string()).size(12).color(color).font(bold()),
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .into()
+}
+
+fn action_row<'a>(
+    desc: &'static str,
+    btn: &'a str,
+    msg: Message,
+    primary: bool,
+) -> Element<'a, Message> {
+    container(
+        row![
+            text(desc).size(12).color(pal().muted).width(Length::Fill),
+            if primary {
+                btn_primary(btn, msg)
+            } else {
+                btn_secondary(btn, msg)
+            },
+        ]
+        .spacing(10)
+        .align_y(iced::Center),
+    )
+    .padding([9, 11])
+    .width(Length::Fill)
+    .style(inner_card_style)
+    .into()
+}
+
+fn btn_primary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
+    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+        .on_press(on_press)
+        .padding([10, 16])
+        .style(primary_button_style)
+        .into()
+}
+
+fn btn_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
+    button(text(title.into()).size(13).color(pal().text))
+        .on_press(on_press)
+        .padding([10, 14])
+        .style(secondary_button_style)
+        .into()
+}
+
+fn btn_small_secondary<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
+    button(
+        text(title.to_string())
+            .size(11)
+            .color(pal().primary)
+            .font(bold()),
+    )
+    .on_press(on_press)
+    .padding([5, 9])
+    .style(secondary_button_style)
+    .into()
+}
+
+fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
+    button(
+        text(title.to_string())
+            .size(11)
+            .color(pal().danger)
+            .font(bold()),
+    )
+    .on_press(on_press)
+    .padding([5, 9])
+    .style(secondary_button_style)
+    .into()
+}
+
+fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
+    button(
+        text(title.to_string())
+            .size(10)
+            .color(pal().primary)
+            .font(bold()),
+    )
+    .on_press(on_press)
+    .padding([1, 5])
+    .style(secondary_button_style)
+    .into()
+}
+
+fn btn_danger<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
+    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+        .on_press(on_press)
+        .padding([10, 14])
+        .style(danger_button_style)
+        .into()
+}
+
+fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
+    button(
+        text(title.to_string())
+            .size(11)
+            .color(Color::WHITE)
+            .font(bold()),
+    )
+    .on_press(on_press)
+    .padding([6, 11])
+    .style(admin_button_style)
+    .into()
+}
+
+fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
+    let msg = match kind {
+        "apply_tweaks" => {
+            "Áp dụng tweak đã chọn? Registry sẽ được snapshot trước để có thể hoàn tác; nếu tick Restore Point, máy có thể mất 30–60 giây."
+        }
+        "efi_hide" => {
+            "Ẩn chữ cái ổ EFI/Recovery? Chỉ bỏ letter trên Explorer (mountvol /D) — KHÔNG xoá dữ liệu."
+        }
+        "restore_point" => {
+            "Khôi phục hệ thống về điểm đã chọn? Máy sẽ KHỞI ĐỘNG LẠI và mọi thay đổi sau thời điểm đó sẽ mất."
+        }
+        _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.",
+    };
+    container(
+        row![
+            text(msg).size(12).color(pal().text).width(Length::Fill),
+            btn_primary("Xác nhận", Message::ConfirmYes),
+            btn_secondary("Huỷ", Message::ConfirmNo),
+        ]
+        .spacing(10)
+        .align_y(iced::Center),
+    )
+    .padding(14)
+    .width(Length::Fill)
+    .style(|_theme| container::Style {
+        background: Some(pal().warn_bg.into()),
+        border: Border {
+            color: pal().warn,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(pal().warn, 0.15),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn nav_button(code: &str, title: &str, idx: usize, active: usize) -> Element<'static, Message> {
+    let on = idx == active;
+    button(
+        row![
+            container(
+                text(code.to_string())
+                    .size(11)
+                    .color(if on { pal().primary } else { pal().dim })
+                    .font(bold())
+            )
+            .padding([2, 6])
+            .style(move |_theme| container::Style {
+                background: Some(
+                    if on {
+                        pal().border_strong.into()
+                    } else {
+                        Color::TRANSPARENT.into()
+                    }
+                ),
+                border: Border {
+                    color: if on { pal().border_strong } else { pal().border },
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }),
+            text(title.to_string())
+                .size(13)
+                .color(if on { pal().primary } else { pal().muted })
+                .font(if on { bold() } else { Font::default() }),
+        ]
+        .spacing(10)
+        .align_y(iced::Center),
+    )
+    .on_press(Message::Tab(idx))
+    .padding([9, 10])
+    .width(Length::Fill)
+    .style(move |_theme, status| nav_style(on, status))
+    .into()
+}
+
+fn mode_pill(title: &str, idx: usize, active: usize) -> Element<'static, Message> {
+    let on = idx == active;
+    button(
+        text(title.to_string())
+            .size(12)
+            .color(if on { pal().text } else { pal().muted })
+            .font(if on { bold() } else { Font::default() }),
+    )
+    .on_press(Message::Mode(idx))
+    .padding([7, 16])
+    .style(move |_theme, status| segment_style(on, status))
+    .into()
+}
+
+fn format_pill(label: &str, idx: usize, active: usize, video: bool) -> Element<'static, Message> {
+    let on = idx == active;
+    button(
+        text(label.to_string())
+            .size(12)
+            .color(if on { Color::WHITE } else { pal().muted })
+            .font(if on { bold() } else { Font::default() }),
+    )
+    .on_press(if video {
+        Message::VideoQuality(idx)
+    } else {
+        Message::AudioFormat(idx)
+    })
+    .padding([8, 13])
+    .style(move |_theme, status| chip_button_style(on, status))
+    .into()
+}
+
+fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(content)
+        .padding(20)
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
+fn dot(color: Color) -> Element<'static, Message> {
+    container(space::horizontal())
+        .width(7)
+        .height(7)
+        .style(move |_theme| container::Style {
+            background: Some(color.into()),
+            border: Border {
+                radius: 99.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn chip(label: &str, color: Color) -> Element<'static, Message> {
+    container(
+        row![
+            dot(color),
+            text(label.to_string())
+                .size(11)
+                .color(mix(color, pal().text, 0.25))
+                .font(bold())
+        ]
+        .spacing(6)
+        .align_y(iced::Center),
+    )
+    .padding([6, 11])
+    .style(move |_theme| container::Style {
+        background: Some(with_alpha(color, 0.10).into()),
+        border: Border {
+            color: with_alpha(color, 0.38),
+            width: 1.0,
+            radius: 99.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn log_color(line: &str) -> Color {
+    if line.starts_with('✓') {
+        pal().success
+    } else if line.starts_with('❌') || line.starts_with("Lỗi") {
+        pal().danger
+    } else if line.starts_with('⚠') {
+        pal().warn
+    } else if line.starts_with('▶') {
+        pal().primary
+    } else if line.starts_with("Đang") {
+        pal().cyan
+    } else if line.starts_with('↩') {
+        pal().violet
+    } else if line.starts_with('•') {
+        pal().text
+    } else {
+        pal().muted
+    }
+}
+
+// ── Styles ────────────────────────────────────────────────────────────
+// Swiss Minimalism: nền sáng sạch, viền xanh nhạt, CTA tím, heading xanh navy.
+fn main_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(gradient(160.0, pal().bg_top, pal().bg_bottom)),
+        ..Default::default()
+    }
+}
+
+fn sidebar_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().sidebar.into()),
+        border: Border {
+            color: pal().border,
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(pal().primary, 0.06),
+            offset: Vector::new(2.0, 0.0),
+            blur_radius: 16.0,
+        },
+        ..Default::default()
+    }
+}
+
+fn card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().card.into()),
+        border: Border {
+            color: pal().border,
+            width: 1.0,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(pal().primary, 0.07),
+            offset: Vector::new(0.0, 6.0),
+            blur_radius: 20.0,
+        },
+        ..Default::default()
+    }
+}
+
+fn inner_card_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().input.into()),
+        border: Border {
+            color: pal().border,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn row_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().input.into()),
+        border: Border {
+            color: pal().border,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn divider_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().border.into()),
+        ..Default::default()
+    }
+}
+
+fn nav_style(on: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(if on {
+            pal().hover_blue.into() // #eff6ff
+        } else if hovered {
+            pal().hover_neutral.into() // #f1f5f9
+        } else {
+            Color::TRANSPARENT.into()
+        }),
+        text_color: if on { pal().primary } else { pal().muted },
+        border: Border {
+            color: if on { pal().border_strong } else { Color::TRANSPARENT },
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => pal().violet_deep,
+        button::Status::Pressed => mix(pal().violet_deep, Color::BLACK, 0.15),
+        button::Status::Disabled => pal().card_hi,
+        _ => pal().violet,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        shadow: if matches!(status, button::Status::Disabled) {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: with_alpha(pal().violet, 0.26),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            }
+        },
+        ..Default::default()
+    }
+}
+
+fn danger_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => mix(pal().danger, Color::BLACK, 0.10),
+        button::Status::Pressed => mix(pal().danger, Color::BLACK, 0.22),
+        button::Status::Disabled => pal().card_hi,
+        _ => pal().danger,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        shadow: if matches!(status, button::Status::Disabled) {
+            Shadow::default()
+        } else {
+            Shadow {
+                color: with_alpha(pal().danger, 0.24),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            }
+        },
+        ..Default::default()
+    }
+}
+
+fn admin_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let bg = match status {
+        button::Status::Hovered => pal().violet_deep,
+        button::Status::Pressed => mix(pal().violet_deep, Color::BLACK, 0.15),
+        _ => pal().violet,
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: Color::WHITE,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 1.0,
+            radius: 99.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(pal().violet, 0.22),
+            offset: Vector::new(0.0, 2.0),
+            blur_radius: 8.0,
+        },
+        ..Default::default()
+    }
+}
+
+fn secondary_button_style(_theme: &Theme, status: button::Status) -> button::Style {
+    let (bg, border) = match status {
+        button::Status::Hovered => (pal().hover_blue, pal().accent),
+        button::Status::Pressed => (pal().border, pal().primary),
+        button::Status::Disabled => (pal().card_hi, pal().border),
+        _ => (pal().hover_neutral, pal().input_border),
+    };
+    button::Style {
+        background: Some(bg.into()),
+        text_color: pal().primary,
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn segment_style(on: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered);
+    button::Style {
+        background: Some(if on {
+            pal().hover_blue.into() // #eff6ff
+        } else if hovered {
+            pal().input.into()
+        } else {
+            Color::TRANSPARENT.into()
+        }),
+        text_color: if on { pal().primary } else { pal().muted },
+        border: Border {
+            color: if on { pal().border_strong } else { Color::TRANSPARENT },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn chip_button_style(on: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered);
+    if on {
+        button::Style {
+            background: Some(pal().violet.into()),
+            text_color: Color::WHITE,
+            border: Border {
+                color: pal().violet,
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(pal().violet, 0.24),
+                offset: Vector::new(0.0, 3.0),
+                blur_radius: 10.0,
+            },
+            ..Default::default()
+        }
+    } else {
+        button::Style {
+            background: Some(if hovered {
+                pal().hover_blue.into()
+            } else {
+                pal().card.into()
+            }),
+            text_color: if hovered { pal().primary } else { pal().muted },
+            border: Border {
+                color: if hovered { pal().border_strong } else { pal().border },
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+fn checkbox_style(_theme: &Theme, status: checkbox::Status) -> checkbox::Style {
+    let (is_checked, hovered) = match status {
+        checkbox::Status::Active { is_checked } => (is_checked, false),
+        checkbox::Status::Hovered { is_checked } => (is_checked, true),
+        checkbox::Status::Disabled { is_checked } => (is_checked, false),
+    };
+    checkbox::Style {
+        background: if is_checked {
+            pal().primary.into()
+        } else if hovered {
+            pal().hover_blue.into()
+        } else {
+            pal().card.into()
+        },
+        icon_color: Color::WHITE,
+        border: Border {
+            color: if is_checked {
+                pal().primary
+            } else if hovered {
+                pal().accent
+            } else {
+                pal().input_border
+            },
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        text_color: Some(pal().text),
+    }
+}
+
+fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let focused = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: if focused {
+            pal().card.into()
+        } else {
+            pal().input.into()
+        },
+        border: Border {
+            color: if focused { pal().accent } else { pal().input_border },
+            width: if focused { 1.5 } else { 1.0 },
+            radius: 9.0.into(),
+        },
+        icon: pal().muted,
+        placeholder: pal().dim,
+        value: pal().text,
+        selection: with_alpha(pal().accent, 0.22),
+    }
+}
+
+fn progress_style(_theme: &Theme) -> progress_bar::Style {
+    progress_bar::Style {
+        background: pal().card_hi.into(),
+        bar: gradient(90.0, pal().accent, pal().violet),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 99.0.into(),
+        },
+    }
+}
+
+fn main() -> iced::Result {
+    if !acquire_single_instance() {
+        return Ok(());
+    }
+    crate::tray::start();
+    let st = load_settings_value();
+    let mut w = st["window"]["w"].as_f64().unwrap_or(1160.0) as f32;
+    let mut h = st["window"]["h"].as_f64().unwrap_or(675.0) as f32;
+    if !(760.0..=4000.0).contains(&w) {
+        w = 1160.0;
+    }
+    if !(480.0..=3000.0).contains(&h) {
+        h = 675.0;
+    }
+    let pos = match (st["window"]["x"].as_f64(), st["window"]["y"].as_f64()) {
+        (Some(x), Some(y)) if (-2000.0..8000.0).contains(&x) && (-2000.0..8000.0).contains(&y) => {
+            iced::window::Position::Specific(iced::Point::new(x as f32, y as f32))
+        }
+        _ => iced::window::Position::Default,
+    };
+    iced::application(App::boot, App::update, App::view)
+        .window(iced::window::Settings {
+            icon: iced::window::icon::from_file_data(LOGO_ICON_PNG, None).ok(),
+            ..Default::default()
+        })
+        .title("Toolbox")
+        .window_size((w, h))
+        .position(pos)
+        .theme(|_: &App| {
+            if DARK_MODE.load(Ordering::Relaxed) {
+                Theme::Dark
+            } else {
+                Theme::Light
+            }
+        })
+        .subscription(App::subscription)
+        .exit_on_close_request(false)
+        .run()
+}

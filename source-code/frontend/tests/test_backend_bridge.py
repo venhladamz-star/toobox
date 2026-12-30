@@ -1,0 +1,589 @@
+"""Regression tests cho backend Python (toolbox_backend.py) + bridge thường trú.
+
+Chạy (từ frontend/): python -B -X utf8 tests/test_backend_bridge.py
+Không cần mạng, không sửa registry thật, không mở app/trình duyệt.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import queue
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SOURCE_ROOT = Path(os.environ.get("TOOLBOX_HOME", HERE.parents[1]))
+BACKEND = Path(os.environ.get("TOOLBOX_BACKEND", SOURCE_ROOT / "toolbox_backend.py"))
+if not BACKEND.exists():
+    raise SystemExit(f"Không tìm thấy backend: {BACKEND}")
+
+PASS: list[str] = []
+
+
+def ok(name: str, cond: bool, detail: str = "") -> None:
+    if not cond:
+        raise AssertionError(f"FAIL: {name} {detail}")
+    PASS.append(name)
+    print(f"  PASS  {name}" + (f" — {detail}" if detail else ""))
+
+
+def load_backend_module():
+    spec = importlib.util.spec_from_file_location("toolbox_backend", BACKEND)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class BridgeSession:
+    def __init__(self):
+        self.p = subprocess.Popen(
+            [sys.executable, "-X", "utf8", str(BACKEND), "--bridge"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        )
+        self.q: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        for line in self.p.stdout:
+            self.q.put(line.rstrip("\r\n"))
+
+    def call(self, cmd, args=None, timeout=90):
+        t0 = time.perf_counter()
+        req = {"id": 1, "cmd": cmd, "args": args or {}}
+        self.p.stdin.write(json.dumps(req, ensure_ascii=False) + "\n")
+        self.p.stdin.flush()
+        lines = []
+        while True:
+            line = self.q.get(timeout=timeout)
+            if line.startswith('{"__bridge_end__"'):
+                break
+            lines.append(line)
+        return (time.perf_counter() - t0) * 1000.0, lines
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+        except Exception:
+            pass
+        try:
+            self.p.wait(timeout=10)
+        except Exception:
+            self.p.kill()
+
+
+def main():
+    print(f"Backend: {BACKEND}")
+    mod = load_backend_module()
+
+    # ── 1. Pure functions ────────────────────────────────────────────────
+    print("\n[1] Pure functions")
+    ok("APP_VERSION", mod.APP_VERSION == "2.4.0", mod.APP_VERSION)
+    ok(
+        "constants audio",
+        len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
+    )
+    ok("APP_SOURCES = 16", len(mod.APP_SOURCES) == 16)
+    ok(
+        "POST_TWEAKS = 7",
+        [t["id"] for t in mod.POST_TWEAKS]
+        == ["hiber", "efi", "visfx", "cortana", "menu", "bg", "msconfig"],
+    )
+    ok(
+        "OFFICE_SOURCES = 4",
+        sorted(mod.OFFICE_SOURCES) == ["hs2016", "hs2019", "hs2021", "hs2024"],
+    )
+    slots = mod.vnu_parse_schedule_text("T3(5-6) T5(1-2)")
+    ok(
+        "vnu_parse_schedule_text",
+        slots == [(3, frozenset({5, 6})), (5, frozenset({1, 2}))],
+    )
+    ok("sanitize_title", mod.sanitize_title('a/b:c*?d"e<f>g|h') == "abcdefgh")
+    opts = mod.build_quality_options(
+        {
+            "formats": [
+                {
+                    "format_id": "137",
+                    "height": 1080,
+                    "vcodec": "avc1.640028",
+                    "acodec": "none",
+                    "tbr": 4000,
+                },
+                {
+                    "format_id": "248",
+                    "height": 1080,
+                    "vcodec": "vp9",
+                    "acodec": "none",
+                    "tbr": 3000,
+                },
+                {
+                    "format_id": "18",
+                    "height": 360,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "tbr": 500,
+                },
+                {
+                    "format_id": "140",
+                    "height": None,
+                    "vcodec": "none",
+                    "acodec": "mp4a",
+                },
+            ]
+        }
+    )
+    ok(
+        "build_quality_options",
+        opts
+        == [
+            {"format_id": "137", "label": "1080p", "height": 1080},
+            {"format_id": "18", "label": "360p", "height": 360},
+        ],
+        str(opts),
+    )
+    p = mod.parse_ytdlp_progress_line("TB| 42.5%| 1.2MiB/s| 00:10")
+    ok("parse_ytdlp_progress_line", p[0] == 42.5 and "1.2MiB/s" in p[1], str(p))
+    parsed = mod.parse_ospp_status(
+        "LICENSE NAME: Office 19\nLICENSE STATUS: ---NOTIFICATIONS---\n"
+        "ERROR CODE: 0xC004F009\nERROR DESCRIPTION: The grace period expired.\n"
+    )
+    ok(
+        "parse_ospp_status",
+        parsed["license_status"] == "---NOTIFICATIONS---"
+        and parsed["error_code"] == "0xC004F009",
+    )
+    multi = (
+        "PRODUCT ID: a\nLICENSE NAME: Expired\nLICENSE STATUS: ---NOTIFICATIONS---\n"
+        "ERROR CODE: 0xC004F009\n"
+        "PRODUCT ID: b\nLICENSE NAME: Office 21\nLICENSE STATUS: ---LICENSED---\n"
+        "ERROR CODE: 0x00000000\n"
+    )
+    ok("parse_ospp_licenses nhiều block", len(mod.parse_ospp_licenses(multi)) == 2)
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        fake = root / "root" / "vfs" / "SystemX86" / "sppc.dll"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"MZ" + b"\0" * 9000)
+        ok(
+            "find_ohook_sppc phát hiện sppc.dll custom",
+            mod.find_ohook_sppc([str(root)], sig_check=lambda _p: "NotSigned")
+            == str(fake),
+        )
+        ok(
+            "find_ohook_sppc bỏ qua file có chữ ký Valid",
+            mod.find_ohook_sppc([str(root)], sig_check=lambda _p: "Valid") == "",
+        )
+    orig_ohook, orig_ospp = mod.find_ohook_sppc, mod.find_ospp_vbs
+    try:
+        mod.find_ohook_sppc = lambda *a, **k: r"C:\fake\sppc.dll"
+        mod.find_ospp_vbs = lambda: r"C:\fake\OSPP.VBS"
+        st_ohook = mod.office_license_status(
+            runner=lambda argv, timeout=60: (
+                0,
+                "PRODUCT ID: x\nLICENSE NAME: Office 19\n"
+                "LICENSE STATUS: ---NOTIFICATIONS---\nERROR CODE: 0xC004F009\n",
+            )
+        )
+        ok(
+            "office Ohook vẫn tính đã kích hoạt",
+            st_ohook["activated"] is True
+            and st_ohook["activation_method"] == "ohook"
+            and st_ohook["ohook"] is True,
+        )
+        mod.find_ohook_sppc = lambda *a, **k: ""
+        st_multi = mod.office_license_status(runner=lambda argv, timeout=60: (0, multi))
+        ok(
+            "office chọn block LICENSED khi có nhiều license",
+            st_multi["activated"] is True
+            and st_multi["license_name"] == "Office 21"
+            and st_multi["activation_method"] == "ospp",
+        )
+    finally:
+        mod.find_ohook_sppc, mod.find_ospp_vbs = orig_ohook, orig_ospp
+
+    # build_download_cmd golden-ish
+    paths = mod.get_toolbox_paths()
+    cmd_mp3 = mod.build_download_cmd(
+        paths,
+        "https://x",
+        r"C:\out\%(title)s.%(ext)s",
+        "1",
+        "MP3 - 320 kbps (Tốt nhất)",
+        "Tự động (Cao nhất)",
+        True,
+    )
+    ok(
+        "build_download_cmd mp3",
+        "--audio-format" in cmd_mp3
+        and cmd_mp3[cmd_mp3.index("--audio-format") + 1] == "mp3"
+        and "--audio-quality" in cmd_mp3
+        and cmd_mp3[-1] == "https://x",
+    )
+    cmd_pl = mod.build_download_cmd(
+        paths,
+        "https://x",
+        r"C:\out\%(playlist_index)02d - %(title)s.%(ext)s",
+        "1",
+        mod.DEFAULT_DL_AUDIO,
+        mod.DL_VIDEO_QUALITIES[0],
+        True,
+        no_playlist=False,
+    )
+    ok(
+        "build_download_cmd bật playlist bỏ --no-playlist",
+        "--no-playlist" in cmd_mp3 and "--no-playlist" not in cmd_pl,
+    )
+    cmd_vid = mod.build_download_cmd(
+        paths,
+        "https://x",
+        r"C:\out\%(title)s.%(ext)s",
+        "2",
+        "MP3 - 320 kbps (Tốt nhất)",
+        "1080p (Full HD)",
+        True,
+        format_id="137",
+    )
+    ok(
+        "build_download_cmd video format_id",
+        "137+bestaudio" in cmd_vid[cmd_vid.index("-f") + 1]
+        and "--merge-output-format" in cmd_vid,
+    )
+    cmd_orig = mod.build_download_cmd(
+        paths,
+        "https://x",
+        r"C:\out\%(title)s.%(ext)s",
+        "1",
+        "Nhạc gốc (Opus/M4A — không chuyển mã)",
+        "Tự động (Cao nhất)",
+        True,
+    )
+    ok(
+        "build_download_cmd nhạc gốc",
+        "-f" in cmd_orig and "bestaudio/best" in cmd_orig and "-x" not in cmd_orig,
+    )
+
+    # tweak_ops + snapshot/undo với runner giả
+    ok("tweak_ops menu = 6", len(mod.tweak_ops("menu")) == 6)
+    ok(
+        "tweak_ops others",
+        len(mod.tweak_ops("hiber")) == 2
+        and len(mod.tweak_ops("cortana")) == 9
+        and mod.tweak_ops("efi") == [("efi",)],
+    )
+    calls = []
+
+    def fake_runner(argv, timeout=60):
+        calls.append(argv)
+        return (0, "ok")
+
+    def fake_query(path, name):
+        return {"exists": True, "type": "REG_SZ", "value": "400"}
+
+    with tempfile.TemporaryDirectory() as td:
+        snap = Path(td) / "menu.json"
+        data = mod.snapshot_tweak("menu", query=fake_query, snap_path=snap)
+        entries = data.get("entries") or []
+        ok(
+            "snapshot_tweak",
+            snap.exists() and len(entries) >= 1,
+            f"entries={len(entries)}",
+        )
+        calls.clear()
+        ok(
+            "undo_tweak (fake)",
+            mod.undo_tweak("menu", runner=fake_runner, snap_path=snap) is True
+            and len(calls) == 6
+            and all(c[:2] == ["reg", "add"] for c in calls),
+        )
+        calls.clear()
+        ok(
+            "run_tweak (fake)",
+            mod.run_tweak("menu", runner=fake_runner) is True and len(calls) == 6,
+        )
+
+    # System Restore: list + apply (runner giả, không đụng hệ thống thật)
+    rp_calls = []
+
+    def fake_rp_runner(argv, timeout=60):
+        rp_calls.append(argv)
+        return (
+            0,
+            json.dumps(
+                [
+                    {
+                        "seq": 12,
+                        "description": "Trước khi cài driver",
+                        "time": "2026-12-30 09:00:00",
+                    },
+                    {
+                        "seq": 11,
+                        "description": "Toolbox",
+                        "time": "2026-12-29 08:00:00",
+                    },
+                ]
+            ),
+        )
+
+    pts = mod.list_restore_points(runner=fake_rp_runner)
+    ok(
+        "list_restore_points parse",
+        len(pts) == 2
+        and pts[0]["seq"] == 12
+        and pts[0]["description"] == "Trước khi cài driver"
+        and pts[1]["seq"] == 11
+        and "Get-ComputerRestorePoint" in " ".join(rp_calls[0]),
+    )
+    ok(
+        "list_restore_points rỗng",
+        mod.list_restore_points(runner=lambda a, timeout=60: (0, "[]")) == [],
+    )
+    ok(
+        "list_restore_points 1 object",
+        len(
+            mod.list_restore_points(
+                runner=lambda a, timeout=60: (
+                    0,
+                    json.dumps({"seq": 5, "description": "X", "time": "T"}),
+                )
+            )
+        )
+        == 1,
+    )
+    try:
+        mod.list_restore_points(runner=lambda a, timeout=60: (1, "Access denied"))
+        ok("list_restore_points báo lỗi quyền", False)
+    except RuntimeError as exc:
+        ok("list_restore_points báo lỗi quyền", "Admin" in str(exc), str(exc))
+    restore_calls = []
+
+    def fake_restore_runner(argv, timeout=60):
+        restore_calls.append(argv)
+        return (0, "")
+
+    ok(
+        "restore_to_point command",
+        mod.restore_to_point("12", runner=fake_restore_runner) is True,
+    )
+    ok(
+        "restore_to_point gọi Restore-Computer đúng seq",
+        "Restore-Computer -RestorePoint 12 -Confirm:$false"
+        in " ".join(restore_calls[0]),
+    )
+    bad_ok = True
+    for bad in (0, "abc", -1):
+        try:
+            mod.restore_to_point(bad, runner=fake_restore_runner)
+            bad_ok = False
+        except ValueError:
+            pass
+    ok("restore_to_point chặn seq không hợp lệ", bad_ok)
+    if not mod._is_admin():
+        try:
+            mod.restore_to_point(1)
+            ok("restore_to_point(yêu cầu Admin)", False)
+        except RuntimeError as exc:
+            ok("restore_to_point yêu cầu Admin", "Admin" in str(exc), str(exc))
+
+    # Checksum aria2c / ffmpeg
+    installed_paths = mod.get_toolbox_paths()
+    ok(
+        "aria2c bản cài đặt khớp SHA-256",
+        mod.verify_aria2_file(installed_paths) is True,
+    )
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        exe = tmp / "aria2c.exe"
+        payload = b"MZaria2-test-bytes"
+        want = hashlib.sha256(payload).hexdigest()
+        exe.write_bytes(payload)
+        ok(
+            "verify_aria2_file khớp hash tùy chỉnh",
+            mod.verify_aria2_file({"aria2c": str(exe)}, expected=want) is True,
+        )
+        ok(
+            "verify_aria2_file lệch hash",
+            mod.verify_aria2_file({"aria2c": str(exe)}, expected="00" * 32) is False,
+        )
+        orig_sha = mod.ARIA2_SHA256
+        try:
+            mod.ARIA2_SHA256 = want
+            zip_bytes = io.BytesIO()
+            with zipfile.ZipFile(zip_bytes, "w") as zf:
+                zf.writestr("x/aria2c.exe", payload)
+
+            def fake_fetch(url, headers, dest, cb=None, timeout=60):
+                Path(dest).write_bytes(zip_bytes.getvalue())
+
+            bad = tmp / "bad"
+            bad.mkdir()
+            (bad / "aria2c.exe").write_bytes(b"broken")
+            paths_t = {"aria2c": str(bad / "aria2c.exe")}
+            st = mod.ensure_aria2(
+                paths_t, log=lambda t, tag="n": None, fetch=fake_fetch
+            )
+            ok(
+                "ensure_aria2 tải lại khi checksum lệch",
+                st == "installed" and (bad / "aria2c.exe").read_bytes() == payload,
+            )
+        finally:
+            mod.ARIA2_SHA256 = orig_sha
+        fdir = tmp / "ffmpeg"
+        fdir.mkdir()
+        fbin = fdir / "bin"
+        fbin.mkdir()
+        fexe = fbin / "ffmpeg.exe"
+        fdata = b"fake-ffmpeg-bytes"
+        fexe.write_bytes(fdata)
+        paths_f = {"ffmpeg_dir": str(fdir), "ffmpeg_exe": str(fexe)}
+        ok(
+            "_ffmpeg_sha_ok migration tạo file hash",
+            mod._ffmpeg_sha_ok(paths_f) is True
+            and (fdir / "ffmpeg_sha256.txt").read_text(encoding="utf-8")
+            == hashlib.sha256(fdata).hexdigest(),
+        )
+        ok("_ffmpeg_sha_ok khớp sau khi ghi", mod._ffmpeg_sha_ok(paths_f) is True)
+        fexe.write_bytes(b"tampered")
+        ok("_ffmpeg_sha_ok phát hiện file bị sửa", mod._ffmpeg_sha_ok(paths_f) is False)
+
+    # ── 2. Bridge thường trú: nhiều request trên 1 tiến trình ─────────────
+    print("\n[2] Persistent bridge protocol")
+    br = BridgeSession()
+    try:
+        ms1, lines1 = br.call("ping")
+        v = json.loads(lines1[0])
+        ok(
+            "ping #1",
+            v["ok"]
+            and v["data"]["version"] == "2.4.0"
+            and isinstance(v["data"]["admin"], bool),
+            f"{ms1:.0f} ms",
+        )
+        ms2, lines2 = br.call("ping")
+        v2 = json.loads(lines2[0])
+        ok(
+            "ping #2 (tái sử dụng tiến trình)",
+            v2["data"] == v["data"] and ms2 < 100.0,
+            f"{ms2:.1f} ms",
+        )
+        _, lines = br.call("apps")
+        apps = json.loads(lines[0])["data"]["apps"]
+        ok(
+            "apps",
+            len(apps) == 16 and all({"key", "name", "group"} <= set(a) for a in apps),
+        )
+        _, lines = br.call("tweaks")
+        tweaks = json.loads(lines[0])["data"]["tweaks"]
+        ok(
+            "tweaks",
+            len(tweaks) == 7
+            and tweaks[0]["id"] == "hiber"
+            and tweaks[0]["default"] is True,
+        )
+        _, lines = br.call("office_sources")
+        srcs = json.loads(lines[0])["data"]["sources"]
+        ok(
+            "office_sources",
+            len(srcs) == 4
+            and all(
+                s["url"].startswith("https://officecdn.microsoft.com/") for s in srcs
+            ),
+        )
+        _, lines = br.call("office_status")
+        st = json.loads(lines[0])["data"]
+        ok(
+            "office_status",
+            isinstance(st.get("installed"), bool)
+            and isinstance(st.get("checked"), bool),
+        )
+        ms_w, lines = br.call("windows_status")
+        wst = json.loads(lines[0])["data"]
+        ok(
+            "windows_status",
+            isinstance(wst.get("activated"), bool)
+            and isinstance(wst.get("checked"), bool),
+            f"{ms_w:.0f} ms · checked={wst.get('checked')}",
+        )
+        _, lines = br.call("vnu_parse", {"text": "T3(5-6) T5(1-2)"})
+        rep = json.loads(lines[0])["data"]
+        ok("vnu_parse bridge", len(rep["slots"]) == 2 and "2" in rep["report"])
+        _, lines = br.call("unknown_cmd")
+        u = json.loads(lines[0])
+        ok("unknown cmd handled", u["ok"] is True and "error" in u["data"])
+        _, lines = br.call("open_path", {"path": ""})
+        op = json.loads(lines[0])["data"]
+        ok("open_path empty → error", op["ok"] is False)
+        ms_e, lines = br.call("efi_scan")
+        ev = [json.loads(x) for x in lines]
+        ok(
+            "efi_scan stream + sentinel",
+            ev[-1]["event"] == "done" and ev[-1]["ok"] is True,
+            f"{ms_e:.0f} ms",
+        )
+        # stream command lỗi có kiểm soát
+        _, lines = br.call("download_start", {"url": ""})
+        ev = [json.loads(x) for x in lines]
+        ok(
+            "download_start thiếu URL",
+            ev[-1]["event"] == "done" and ev[-1]["ok"] is False,
+        )
+        # process vẫn sống sau stream lỗi
+        _, lines = br.call("ping")
+        ok("bridge sống sau lỗi", json.loads(lines[0])["ok"] is True)
+        # VNU import file HTML fixture
+        html = """<html><body><table>
+        <tr><th>Mã lớp</th><th>Mã HP</th><th>Tên HP</th><th>Số TC</th><th>Thứ</th><th>Tiết</th><th>Phòng</th></tr>
+        <tr><td>INT1001-1</td><td>INT1001</td><td>Nhập môn</td><td>3</td><td>T3(5-6)</td><td>5-6</td><td>101</td></tr>
+        </table></body></html>"""
+        with tempfile.TemporaryDirectory() as td:
+            hp = Path(td) / "banglop.html"
+            hp.write_text(html, encoding="utf-8")
+            _, lines = br.call("vnu_import_table", {"path": str(hp)})
+            evs = [json.loads(x) for x in lines]
+            ok(
+                "vnu_import_table stream",
+                any(e.get("event") == "report" for e in evs)
+                and evs[-1].get("event") == "done",
+            )
+    finally:
+        br.close()
+    ok("bridge thoát sạch khi đóng stdin", br.p.returncode == 0, str(br.p.returncode))
+
+    # ── 3. CLI không Tkinter ─────────────────────────────────────────────
+    print("\n[3] Backend không còn Tkinter")
+    r = subprocess.run(
+        [sys.executable, "-X", "utf8", str(BACKEND)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.4.0" in r.stdout)
+    src = BACKEND.read_text(encoding="utf-8")
+    ok("không còn import tkinter", "tkinter" not in src)
+    ok(
+        "không còn class App (Tk UI)",
+        not re.search(r"^class App\b", src, re.M) and "OFFICE_SOURCES = {" in src,
+    )
+
+    print(f"\nALL PASS ({len(PASS)} tests)")
+
+
+if __name__ == "__main__":
+    main()
