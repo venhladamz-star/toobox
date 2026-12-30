@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.4";
+const APP_VERSION: &str = "3.1.5";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -233,7 +233,7 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// ── Motion system (v3.1.3) ─────────────────────────────────────────────
+// ── Motion system ──────────────────────────────────────────────────────
 // Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
@@ -490,7 +490,6 @@ impl DlJob {
 #[derive(Debug, Clone)]
 struct HistoryItem {
     label: String,
-    url: String,
     status: String,
     time: String,
     job: Option<DlJob>,
@@ -576,7 +575,7 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
-    // Motion system / v3.1.3
+    // Motion system
     boot_ready: bool,
     boot_at: Instant,
     reduce_motion: bool,
@@ -832,8 +831,12 @@ impl App {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
-        self.palette_progress.update(AnimEvent::SettleAt(0.0));
-        self.palette_progress.update(AnimEvent::Target(1.0));
+        if reduce_motion() {
+            self.palette_progress.update(AnimEvent::SettleAt(1.0));
+        } else {
+            self.palette_progress.update(AnimEvent::SettleAt(0.0));
+            self.palette_progress.update(AnimEvent::Target(1.0));
+        }
         // Focus ngay khi widget vừa được dựng; thêm nhịp retry sau ~60ms cho chắc.
         self.palette_focus_due = Some(Instant::now() + Duration::from_millis(60));
     }
@@ -898,12 +901,14 @@ impl App {
             }
             "reload_backend" => {
                 if self.start_backend("ping", json!({})) {
+                    self.progress = 0.0;
                     self.detail = "Đang kiểm tra backend…".into();
                     self.toast(ToastKind::Info, "Backend", "Đang kiểm tra kết nối Python…");
                 } else {
                     self.toast(ToastKind::Warn, "Backend", "Đang có tác vụ chạy — thử lại sau.");
                 }
             }
+            "close" => self.close_palette(),
             _ => {}
         }
     }
@@ -914,7 +919,6 @@ impl App {
             0,
             HistoryItem {
                 label: job.label.clone(),
-                url: job.url.clone(),
                 status: status.to_string(),
                 time: format!("{h:02}:{mi:02}"),
                 job: Some(job.clone()),
@@ -931,7 +935,7 @@ impl App {
             .iter()
             .map(|it| {
                 json!({
-                    "label": it.label, "url": it.url, "status": it.status,
+                    "label": it.label, "status": it.status,
                     "time": it.time, "job": it.job.as_ref().map(|j| j.to_json()),
                     "file": it.file
                 })
@@ -1089,6 +1093,9 @@ impl App {
         let url = self.url.trim().to_string();
         if url.is_empty() {
             return Err("⚠ Hãy dán link trước khi tải.".into());
+        }
+        if !Self::is_probable_url(&url) {
+            return Err("⚠ Link không hợp lệ — cần URL http/https có tên miền.".into());
         }
         Ok(self.job_from_url(&url))
     }
@@ -1377,18 +1384,39 @@ impl App {
                         let latest = v["latest"].as_str().unwrap_or("?");
                         self.progress = 100.0;
                         if updated {
-                            self.pending_update_script =
-                                v["script"].as_str().map(|s| s.to_string());
-                            self.push_log(format!(
-                                "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
-                            ));
-                            self.detail = "Đang cài bản cập nhật...".into();
-                            self.toast(
-                                ToastKind::Success,
-                                "Cập nhật",
-                                format!("Đã tải v{latest} — đang khởi động lại…"),
-                            );
+                            let script_opt = v["script"]
+                                .as_str()
+                                .filter(|s| !s.trim().is_empty());
+                            if let Some(script) = script_opt {
+                                self.pending_update_script = Some(script.to_string());
+                                self.push_log(format!(
+                                    "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
+                                ));
+                                self.detail = "Đang cài bản cập nhật...".into();
+                                self.toast(
+                                    ToastKind::Success,
+                                    "Cập nhật",
+                                    format!("Đã tải v{latest} — đang khởi động lại…"),
+                                );
+                            } else {
+                                // Backend báo updated nhưng thiếu script → không giả vờ restart.
+                                self.push_log(
+                                    "❌ Cập nhật thiếu script khởi động lại — thử lại.",
+                                );
+                                self.detail = "Cập nhật thiếu script — thử lại.".into();
+                                self.show_update_notes = true;
+                                self.toast(
+                                    ToastKind::Error,
+                                    "Cập nhật thất bại",
+                                    "Thiếu script khởi động lại.",
+                                );
+                            }
                         } else {
+                            // Đã là mới nhất → xoá trạng thái "có bản mới" cũ để lần sau
+                            // CheckUpdate hỏi lại backend thay vì mở ghi chú cũ.
+                            self.update_latest = None;
+                            self.update_notes.clear();
+                            self.show_update_notes = false;
                             self.push_log(format!("✓ Đã là bản mới nhất (v{latest})."));
                             self.detail = "Đã là bản mới nhất.".into();
                             self.toast(
@@ -1499,7 +1527,7 @@ impl App {
                             self.retry_job = None;
                             self.last_error = None;
                             self.current_job_error_detail = None;
-                            self.push_log("■ Đã hủy tải.");
+                            // Log "■ Đã hủy tải." do worker_done ghi 1 lần (tránh trùng).
                             self.detail = "Đã hủy tải.".into();
                             self.toast(ToastKind::Info, "Đã hủy tải", "Đã dừng và dọn file tạm.");
                         } else {
@@ -1515,13 +1543,23 @@ impl App {
                             Some("vnu_import_table") => {
                                 format!("❌ Đọc bảng lớp thất bại: {err}")
                             }
+                            Some("restore_point") => {
+                                format!("❌ Tạo Restore Point lỗi: {err}")
+                            }
+                            Some("restore_point_apply") => {
+                                format!("❌ Khôi phục hệ thống lỗi: {err}")
+                            }
                             _ => format!("❌ Lỗi: {err}"),
                         };
                         self.push_log(msg);
                         self.detail = "Có lỗi — xem nhật ký.".into();
                         if matches!(
                             pending,
-                            Some("app_download") | Some("office_download") | Some("activate")
+                            Some("app_download")
+                                | Some("office_download")
+                                | Some("activate")
+                                | Some("restore_point")
+                                | Some("restore_point_apply")
                         ) {
                             let short: String = err.chars().take(120).collect();
                             self.toast(ToastKind::Error, "Có lỗi", short);
@@ -1566,6 +1604,8 @@ impl App {
                 self.backend_version = format!("Python {ver}");
                 self.backend_ok = true;
                 self.boot_ready = true;
+                self.progress = 0.0;
+                self.detail = "Backend sẵn sàng.".into();
                 self.is_admin = data["admin"].as_bool().unwrap_or(false);
                 self.push_log(format!(
                     "✓ Kết nối backend Python {ver} ({})",
@@ -1596,6 +1636,8 @@ impl App {
                 } else {
                     "Chưa kích hoạt".into()
                 };
+                self.progress = 0.0;
+                self.detail = "Đã kiểm tra bản quyền Windows.".into();
             }
             Some("office_status") => {
                 let installed = data["installed"].as_bool().unwrap_or(false);
@@ -1637,6 +1679,8 @@ impl App {
                     self.off_text = "Đã cài Office (không đọc được license)".into();
                     self.off_detail = data["error"].as_str().unwrap_or("").to_string();
                 }
+                self.progress = 0.0;
+                self.detail = "Đã kiểm tra trạng thái Office.".into();
             }
             Some("run_tweaks") | Some("undo_tweaks") => {
                 let is_undo = pending == Some("undo_tweaks");
@@ -1757,7 +1801,6 @@ impl App {
                     let err = err.trim().to_string();
                     if !err.is_empty() {
                         // loaded=true + restore_error: không auto-retry loop; mở tab/Tải lại để thử.
-                        self.restore_loaded = true;
                         self.restore_error = err.clone();
                         self.restore_points.clear();
                         self.restore_selected = None;
@@ -2069,8 +2112,12 @@ impl App {
                 if next != self.tab {
                     self.tab = next;
                     // Crossfade + trượt nhẹ nội dung tab (iced_anim, tôn trọng Giảm chuyển động).
-                    self.tab_fade.update(AnimEvent::SettleAt(0.0));
-                    self.tab_fade.update(AnimEvent::Target(1.0));
+                    if reduce_motion() {
+                        self.tab_fade.update(AnimEvent::SettleAt(1.0));
+                    } else {
+                        self.tab_fade.update(AnimEvent::SettleAt(0.0));
+                        self.tab_fade.update(AnimEvent::Target(1.0));
+                    }
                 }
                 if self.tab == 2 && !self.busy && !self.win_known {
                     self.start_backend("windows_status", json!({}));
@@ -2125,8 +2172,13 @@ impl App {
             }
             Message::ClipboardUrl(opt) => match opt {
                 Some(s) if !s.trim().is_empty() => {
-                    self.on_url_changed(s.trim().to_string());
-                    self.push_log("• Đã dán link từ clipboard.");
+                    let t = s.trim().to_string();
+                    if Self::is_probable_url(&t) {
+                        self.on_url_changed(t);
+                        self.push_log("• Đã dán link từ clipboard.");
+                    } else {
+                        self.push_log("⚠ Clipboard không giống link http/https hợp lệ.");
+                    }
                 }
                 _ => self.push_log("⚠ Clipboard trống hoặc không phải văn bản."),
             },
@@ -2382,6 +2434,7 @@ impl App {
             }
             Message::RefreshStatus => {
                 if self.start_backend("windows_status", json!({})) {
+                    self.progress = 0.0;
                     self.detail = "Đang kiểm tra bản quyền…".into();
                     self.push_log("Đang kiểm tra trạng thái Windows & Office…");
                 }
@@ -3574,12 +3627,7 @@ impl App {
             ));
             action_btns.push(btn_small_danger("✕ Hủy", Message::CancelDownload));
         }
-        let log_btn_label = if self.busy && self.pending == Some("download_start") {
-            "Log"
-        } else {
-            "Lưu log"
-        };
-        action_btns.push(btn_small_secondary(log_btn_label, Message::SaveLog));
+        action_btns.push(btn_small_secondary("Lưu log", Message::SaveLog));
         let queue_el: Element<'_, Message> = if self.download_queue.is_empty() {
             space::vertical().height(Length::Fixed(0.0)).into()
         } else {
@@ -3587,9 +3635,9 @@ impl App {
             let mut q_rows: Vec<Element<'_, Message>> = Vec::new();
             for (i, j) in self.download_queue.iter().enumerate() {
                 let name = if j.label.trim().is_empty() {
-                    short_url(&j.url, 22)
+                    short_url(&j.url, 24)
                 } else {
-                    format!("{} · {}", short_url(j.label.trim(), 12), short_url(&j.url, 16))
+                    format!("{} · {}", short_url(j.label.trim(), 10), short_url(&j.url, 14))
                 };
                 let mut btns: Vec<Element<'_, Message>> = Vec::new();
                 if i > 0 {
@@ -3599,28 +3647,29 @@ impl App {
                     btns.push(btn_tiny("↓", Message::MoveQueueDown(j.id)));
                 }
                 btns.push(btn_tiny("✕", Message::RemoveQueueItem(j.id)));
+                // Panel phải chỉ ~190px ở 980px: text 1 dòng đầy đủ, nút xuống dòng dưới.
                 q_rows.push(
-                    row![
+                    column![
                         text(format!("{}. {}", i + 1, name))
                             .size(11)
                             .color(pal().muted)
                             .width(Length::Fill),
                         row(btns).spacing(2),
                     ]
-                    .spacing(6)
-                    .align_y(iced::Center)
+                    .spacing(2)
+                    .width(Length::Fill)
                     .into(),
                 );
             }
-            let qh = (qlen as f32 * 28.0).clamp(28.0, 140.0);
+            let qh = (qlen as f32 * 54.0).clamp(54.0, 170.0);
             column![
                 row![
-                    label_colored(&format!("HÀNG ĐỢI · {qlen} ĐANG CHỜ"), pal().primary),
+                    label_colored(&format!("HÀNG ĐỢI · {qlen}"), pal().primary),
                     space::horizontal(),
                     btn_small_secondary("Xoá hết", Message::ClearQueue),
                 ]
                 .align_y(iced::Center),
-                scrollable(column(q_rows).spacing(2).width(Length::Fill))
+                scrollable(column(q_rows).spacing(4).width(Length::Fill))
                     .height(Length::Fixed(qh)),
             ]
             .spacing(4)
@@ -3649,17 +3698,10 @@ impl App {
                     _ => ("✕", "Lỗi", pal().danger),
                 };
                 let mut lab = it.label.clone();
-                if lab.chars().count() > 20 {
-                    lab = format!("{}…", lab.chars().take(19).collect::<String>());
+                if lab.chars().count() > 14 {
+                    lab = format!("{}…", lab.chars().take(13).collect::<String>());
                 }
-                let mut row_items: Vec<Element<'_, Message>> = vec![text(format!(
-                    "{icon} {status_label} · {lab} · {}",
-                    it.time
-                ))
-                .size(11)
-                .color(color)
-                .into()];
-                row_items.push(space::horizontal().into());
+                let mut row_items: Vec<Element<'_, Message>> = Vec::new();
                 if let Some(file) = &it.file {
                     row_items.push(btn_tiny("Mở", Message::OpenPath(file.clone())));
                 }
@@ -3667,14 +3709,22 @@ impl App {
                     // Gửi kèm job thay vì index để không tải nhầm khi lịch sử đổi giữa chừng.
                     row_items.push(btn_tiny("↻", Message::RetryJob(job.clone())));
                 }
-                items.push(
-                    row(row_items)
-                        .spacing(4)
-                        .align_y(iced::Center)
-                        .into(),
-                );
+                // Panel phải ~190px ở 980px: dòng trạng thái chiếm full width, nút xuống dưới
+                // để không bị scrollable cắt mất nút Mở/↻.
+                let mut col_items: Vec<Element<'_, Message>> = vec![text(format!(
+                    "{icon} {status_label} · {lab} · {}",
+                    it.time
+                ))
+                .size(11)
+                .color(color)
+                .width(Length::Fill)
+                .into()];
+                if !row_items.is_empty() {
+                    col_items.push(row(row_items).spacing(4).into());
+                }
+                items.push(column(col_items).spacing(2).width(Length::Fill).into());
             }
-            let hh = (items.len() as f32 * 28.0).clamp(28.0, 140.0);
+            let hh = (items.len() as f32 * 56.0).clamp(56.0, 190.0);
             column![
                 row![
                     label_colored("LỊCH SỬ TẢI", pal().primary),
@@ -3682,7 +3732,7 @@ impl App {
                     btn_tiny("Xoá lịch sử", Message::ClearHistory),
                 ]
                 .align_y(iced::Center),
-                scrollable(column(items).spacing(2).width(Length::Fill))
+                scrollable(column(items).spacing(4).width(Length::Fill))
                     .height(Length::Fixed(hh)),
             ]
             .spacing(4)
@@ -3776,12 +3826,9 @@ impl App {
         container(
             scrollable(
                 column![
-                    row![
-                        label_colored("TRẠNG THÁI", pal().primary),
-                        space::horizontal(),
-                        row(action_btns).spacing(6).align_y(iced::Center),
-                    ]
-                    .align_y(iced::Center),
+                    label_colored("TRẠNG THÁI", pal().primary),
+                    // Nút thao tác xuống dòng riêng để không tràn panel hẹp 190px.
+                    row(action_btns).spacing(4).align_y(iced::Center),
                     row![
                         text(status).size(17).color(status_color).font(bold()),
                         space::horizontal(),
@@ -4071,7 +4118,8 @@ impl App {
                     btn_small_secondary("Ẩn ghi chú & thuật ngữ", Message::ToggleNotes),
                     text(format!("{} mục — bấm để thu gọn", DL_NOTES_COUNT))
                         .size(11)
-                        .color(pal().dim),
+                        .color(pal().dim)
+                        .width(Length::Fill),
                 ]
                 .spacing(10)
                 .align_y(iced::Center),
@@ -4087,7 +4135,8 @@ impl App {
                 ),
                 text("YouTube, FFmpeg, cookie, SponsorBlock, PO Token…")
                     .size(11)
-                    .color(pal().dim),
+                    .color(pal().dim)
+                    .width(Length::Fill),
             ]
             .spacing(10)
             .align_y(iced::Center)
@@ -4156,11 +4205,11 @@ impl App {
                 ),
                 btn_small_secondary("Chọn tất cả", Message::AppsSelectAll),
                 btn_small_secondary("Bỏ chọn", Message::AppsClear),
-                space::horizontal(),
-                btn_small_secondary("Mở thư mục tải", Message::OpenAppsDir),
             ]
             .spacing(8)
             .align_y(iced::Center),
+            row![btn_small_secondary("Mở thư mục tải", Message::OpenAppsDir)]
+                .align_y(iced::Center),
             column![
                 tip_line("File cài đặt được tải về rồi chạy — chỉ tick ứng dụng bạn tin dùng."),
                 tip_line("EVKey tải dạng zip portable, giải nén và chạy bản x64."),
@@ -4298,7 +4347,8 @@ impl App {
                 text(s.to_string())
                     .size(11)
                     .color(pal().muted)
-                    .line_height(1.25),
+                    .line_height(1.25)
+                    .width(Length::Fill),
             ]
             .spacing(6)
             .into()
@@ -4773,12 +4823,7 @@ const MIN_WIN_W: i32 = 980;
 const MIN_WIN_H: i32 = 620;
 
 fn load_theme_pref(st: &Value) -> bool {
-    if let Some(dark) = st["dark"].as_bool() {
-        return dark;
-    }
-    std::fs::read_to_string(app_source_dir().join("ui_theme.txt"))
-        .map(|s| s.trim().eq_ignore_ascii_case("dark"))
-        .unwrap_or(false)
+    st["dark"].as_bool().unwrap_or(false)
 }
 
 fn keyboard_shortcut(event: iced::keyboard::Event) -> Message {
@@ -5266,7 +5311,6 @@ fn load_history() -> Vec<HistoryItem> {
                 };
                 out.push(HistoryItem {
                     label: v["label"].as_str().unwrap_or("").to_string(),
-                    url: v["url"].as_str().unwrap_or("").to_string(),
                     status: v["status"].as_str().unwrap_or("error").to_string(),
                     time: v["time"].as_str().unwrap_or("").to_string(),
                     job,
@@ -6920,26 +6964,32 @@ fn kbd_style(_theme: &Theme) -> container::Style {
 }
 
 fn checkbox_style(_theme: &Theme, status: checkbox::Status) -> checkbox::Style {
-    let (is_checked, hovered) = match status {
-        checkbox::Status::Active { is_checked } => (is_checked, false),
-        checkbox::Status::Hovered { is_checked } => (is_checked, true),
-        checkbox::Status::Disabled { is_checked } => (is_checked, false),
+    let (is_checked, hovered, disabled) = match status {
+        checkbox::Status::Active { is_checked } => (is_checked, false, false),
+        checkbox::Status::Hovered { is_checked } => (is_checked, true, false),
+        checkbox::Status::Disabled { is_checked } => (is_checked, false, true),
     };
     checkbox::Style {
-        background: if is_checked {
+        background: if disabled {
+            pal().card_hi.into()
+        } else if is_checked {
             pal().primary.into()
         } else if hovered {
             pal().hover_blue.into()
         } else {
             pal().card.into()
         },
-        icon_color: if is_checked {
+        icon_color: if disabled {
+            pal().dim
+        } else if is_checked {
             pal().on_primary
         } else {
             pal().text
         },
         border: Border {
-            color: if is_checked {
+            color: if disabled {
+                pal().border
+            } else if is_checked {
                 pal().primary
             } else if hovered {
                 pal().accent
@@ -6949,7 +6999,8 @@ fn checkbox_style(_theme: &Theme, status: checkbox::Status) -> checkbox::Style {
             width: 1.0,
             radius: 5.0.into(),
         },
-        text_color: Some(pal().text),
+        // Chữ mờ + nền xám để checkbox disabled nhìn rõ là không bấm được.
+        text_color: Some(if disabled { pal().dim } else { pal().text }),
     }
 }
 

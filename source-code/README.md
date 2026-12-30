@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.4** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.5** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.4)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.5)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.4-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.5-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.4)
+## Tính năng vận hành (v3.1.5)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -82,7 +82,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.4):**
+- **Giao diện & chuyển động (v3.1.5):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -98,8 +98,9 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   - **Progressive disclosure:** ghi chú & thuật ngữ ở tab Tải Nhạc/Video ẩn mặc định, mở bằng
     nút **Ghi chú & thuật ngữ (9 mục)**; tab Sau Cài Win tách 2 card (Tối ưu an toàn · Công cụ)
     với ghi chú 23 mục 2 cột gọn, không lồng card.
-  - **Hiệu năng nghỉ:** subscription chỉ chạy khi cần (tick tải/đang tải, tray khi bật,
-    toast/skeleton khi đang hiện), stack overlay luôn đủ slot cố định để không reset focus.
+  - **Hiệu năng nghỉ:** chỉ giữ subscription nền tối thiểu (window event/close, phím tắt,
+    auto-update 6h); tick tải chỉ khi bận, tray khi bật, toast/skeleton khi đang hiện;
+    stack overlay luôn đủ slot cố định để không reset focus.
   - **Audit v3.1.3:** sửa toast cập nhật đúng khi có bản mới; script cập nhật UTF-8 (`chcp 65001`),
     validate PID, bắt buộc gói có Toolbox.exe đã ký; tray Thoát tôn trọng chặn khi đang bận;
     restore points tự tải lại khi rảnh; lỗi bridge giữa lúc tải đi cùng luồng retry/lịch sử;
@@ -134,6 +135,21 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
     có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
     version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
+  - **Audit v3.1.5 (vòng 4 — subagent):** sửa app_download báo `ok=true` sai khi mở cài đặt/giải nén
+    lỗi (cộng vào `failed`, gỡ khỏi `ok`), `proc.wait(timeout=900)` + kill khi installer treo,
+    EVKey giải nén vào thư mục tạm rồi mới verify chữ ký; undo `windowsai` báo `partial=true` +
+    `ok=false` kèm lý do Appx cần cài lại từ Store (UI không báo thành công trọn vẹn); `_ytdlp_run`
+    ép UTF-8, `_bridge_mas` prefix UTF-8 PowerShell, `ensure_deno` ghi `.new` + `os.replace`;
+    updater tự xoá kiểu `(goto)` (cmd không còn lỗi "batch file cannot be found"), xoá `.bak` cũ
+    trước backup, dọn `source-code.bak` sau cập nhật thành công; `resolve_app_url` chặn hạ cấp
+    HTTPS + bỏ tham số chết; FFmpeg không xoá nhầm `ffmpeg_dir`; `download_apps` không xoá file cũ
+    trước khi tải lại; `_vnu_kill_browser` khớp đúng `--user-data-dir=`; validate `SystemDrive`;
+    `reg query` timeout chính xác; bỏ `_YTDLP_LOCK`, gộp timeout tweak, bỏ IPC `run_tweak`/`undo_tweak`
+    thừa; frontend sửa tràn ngang 980×620 (history/queue/status header/apps footer, text width Fill),
+    reset `progress`/`detail` sau kiểm tra trạng thái, updater stale/thiếu script, huỷ tải không
+    log trùng, toast lỗi Restore Point, validate URL khi tải/dán, style checkbox disabled, ẩn
+    `ui_theme.txt`/`HistoryItem.url` chết, `build.rs` fail nếu thiếu `CARGO_PKG_VERSION`,
+    palette Enter vào lệnh Đóng, reduced-motion không còn frame `Target`, docs/comment sửa khớp.
   - **Tải file & phản hồi thông minh (v3.1.3):** chip **CLIPBOARD** gợi ý link (không tự ghi đè
     ô URL); kéo-thả file `.txt/.list/.urls` chứa danh sách link vào cửa sổ; tự thử lại tối đa 2
     lần (1.5s → 3s) khi lỗi tạm thời (mạng/5xx/429/timeout), dừng ngay với lỗi vĩnh viễn

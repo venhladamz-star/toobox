@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.1.4)
+# Toolbox Rust UI — Design contract (v3.1.5)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -47,10 +47,11 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 - **Sidebar** rộng 232px (thu gọn 76px, spring `iced_anim` 240ms): logo + tên + version + nút thu gọn;
   pill điều hướng 01–05 (active nền `hover_blue`, badge nhẹ, không viền); footer 2 hàng nút
   (Giao diện/Cài đặt · Cập nhật/Ẩn tray) + gợi ý `Ctrl+K`/`Ctrl+B`. Bản thu gọn: badge 01–05 +
-  nút chữ ngắn Lệnh/Tối/Sáng/Cài/Ẩn.
+  4 nút chữ ngắn Lệnh / Tối-Sáng / Cài / Ẩn.
 - **Header:** tiêu đề tab 21 bold + mô tả 11; bên phải chỉ chip trạng thái (Backend, quyền, bản mới)
   và nút Chạy Admin khi chưa elevated.
-- **Nội dung:** 2 cột `8:4` (trái cuộn, phải card Trạng thái + Nhật ký cao Fill). Tab Sau Cài Win:
+- **Nội dung:** 2 cột `8:4` (trái cuộn, phải card Trạng thái + Nhật ký cuộn dọc; ở 980×620
+  nút thao tác/hàng đợi/lịch sử xuống dòng riêng để không tràn ngang ~190px). Tab Sau Cài Win:
   card **Tối ưu an toàn** (1 nút + Hoàn tác + checkbox Restore Point + ghi chú 23 mục 2 cột gọn)
   và card **Công cụ** (hàng phẳng + Điểm khôi phục). Tab Tải Nhạc/Video: ghi chú & thuật ngữ **ẩn
   mặc định**, nút “Ghi chú & thuật ngữ (9 mục)” ngay dưới card nguồn tải.
@@ -92,7 +93,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.4)
+## Tải file & phản hồi (v3.1.5)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).
@@ -121,7 +122,7 @@ Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích ho�
 ## Do / Don't
 
 - Dùng `pal()` trong `main.rs`, không thêm hex rời trong component.
-- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ • ↻ ↩ ❌ ⬆ ⏳ ⏸ là glyph đơn đã kiểm tra render.
+- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ • ↻ ↩ ❌ ⬆ ⏳ ⏸ « » ■ ↑ ↓ ! i là glyph đơn đã kiểm tra render.
 - Không thêm màu theo tab; nhấn mạnh bằng `violet` (CTA) hoặc `primary` (heading/nav).
 - Không thêm lớp vào giữa stack overlay mà làm đổi index của palette (reset focus text_input).
 - Mọi thay đổi UI phải giữ test contrast WCAG AA trong `cargo test`.

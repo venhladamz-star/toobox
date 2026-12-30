@@ -1,6 +1,5 @@
 # Toolbox backend — Python engine cho frontend Rust (bridge JSON-line thường trú).
 # Chỉ chứa logic backend; không còn Tkinter/UI.
-import threading
 import time
 import os
 import sys
@@ -21,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.4"
+APP_VERSION = "3.1.5"
 
 
 class DummyStream(io.StringIO):
@@ -401,8 +400,8 @@ def _http_get_text(url, headers=None):
         return resp.read().decode("utf-8", "replace")
 
 
-def _validate_app_download_url(app, url, ref_url):
-    """URL tải phải là http/https và cùng miền chính thức với trang/nguồn app."""
+def _validate_app_download_url(url, ref_url):
+    """URL tải phải là http/https, không downgrade từ trang https, cùng miền nguồn."""
     try:
         p = urllib.parse.urlparse(str(url or ""))
         rp = urllib.parse.urlparse(str(ref_url or ""))
@@ -412,6 +411,8 @@ def _validate_app_download_url(app, url, ref_url):
         raise AppSourceError("URL tải không hợp lệ")
     if p.scheme not in ("http", "https") or not host:
         raise AppSourceError("URL tải không hợp lệ: %s" % url)
+    if rp.scheme == "https" and p.scheme != "https":
+        raise AppSourceError("URL tải bị hạ cấp khỏi HTTPS: %s" % url)
     if ref_host:
         base = ".".join(ref_host.split(".")[-2:])
         if host != ref_host and host != base and not host.endswith("." + base):
@@ -423,7 +424,7 @@ def resolve_app_url(app, http_get=None):
     """Trả URL tải file cài của app, hoặc raise AppSourceError để bỏ qua app."""
     kind = app.get("kind")
     if kind == "direct":
-        return _validate_app_download_url(app, app["url"], app["url"])
+        return _validate_app_download_url(app["url"], app["url"])
     http_get = http_get or _http_get_text
     if kind == "github":
         try:
@@ -437,9 +438,7 @@ def resolve_app_url(app, http_get=None):
         ref = "https://github.com/%s" % app["repo"]
         for asset in data.get("assets") or []:
             if re.search(app["asset"], asset.get("name", "")):
-                return _validate_app_download_url(
-                    app, asset["browser_download_url"], ref
-                )
+                return _validate_app_download_url(asset["browser_download_url"], ref)
         raise AppSourceError("bản phát hành mới nhất không có file phù hợp")
     if kind == "page":
         try:
@@ -450,16 +449,13 @@ def resolve_app_url(app, http_get=None):
         if not m:
             raise AppSourceError("trang %s không còn chứa link tải" % app["page"])
         resolved = urllib.parse.urljoin(app["page"], m.group(1))
-        return _validate_app_download_url(app, resolved, app["page"])
+        return _validate_app_download_url(resolved, app["page"])
     raise AppSourceError("kind không hỗ trợ: %s" % kind)
 
 
 def apps_download_dir():
     """Thư mục riêng chứa file cài: Desktop\\Toolbox Apps."""
     return os.path.join(os.path.expanduser("~"), "Desktop", "Toolbox Apps")
-
-
-_YTDLP_LOCK = threading.Lock()  # startup + tab video không được cùng ghi yt-dlp.exe
 
 
 def ffmpeg_zip_top_folders(names):
@@ -639,6 +635,7 @@ def ensure_deno(paths, log=None, fetch=None, version=None, extract=None, verify=
     fetch = fetch or _fetch_to_file
     verify = verify or verify_deno_zip  # thiếu digest → fail-closed (False)
     tmp_zip = paths["deno"] + ".zip"
+    tmp_exe = paths["deno"] + ".new"
     try:
         fetch(_DENO_ZIP_URL, None, tmp_zip, None)
         if not verify(tmp_zip):
@@ -648,8 +645,9 @@ def ensure_deno(paths, log=None, fetch=None, version=None, extract=None, verify=
         else:
             os.makedirs(os.path.dirname(paths["deno"]), exist_ok=True)
             with zipfile.ZipFile(tmp_zip) as zf:
-                with zf.open("deno.exe") as src, open(paths["deno"], "wb") as dst:
+                with zf.open("deno.exe") as src, open(tmp_exe, "wb") as dst:
                     shutil.copyfileobj(src, dst)
+            os.replace(tmp_exe, paths["deno"])
         if version(paths):
             _log("✓ Đã cài Deno cho YouTube.", "ok")
             return "installed"
@@ -659,11 +657,12 @@ def ensure_deno(paths, log=None, fetch=None, version=None, extract=None, verify=
         _log("✗ Không cài được Deno: %s" % exc, "danger")
         return "failed"
     finally:
-        try:
-            if os.path.exists(tmp_zip):
-                os.remove(tmp_zip)
-        except OSError:
-            pass
+        for leftover in (tmp_zip, tmp_exe):
+            try:
+                if os.path.exists(leftover):
+                    os.remove(leftover)
+            except OSError:
+                pass
 
 
 ARIA2_VERSION = "1.37.0"
@@ -735,6 +734,8 @@ def _ytdlp_run(cmd, **kw):
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         **kw,
     )
@@ -766,25 +767,22 @@ def _install_ytdlp(paths, fetch=None, force=False, verify=None):
     fetch = fetch or _fetch_to_file
     # File tải về là yt-dlp.exe.new nhưng tên trong SHA2-256SUMS là yt-dlp.exe.
     verify = verify or (lambda p: verify_ytdlp_checksum(p, target_name="yt-dlp.exe"))
-    # Lock: tab video cũng ghi đúng file này — 2 luồng cùng ghi = exe hỏng.
-    with _YTDLP_LOCK:
-        if force or not os.path.exists(paths["yt_dlp"]):
-            os.makedirs(os.path.dirname(paths["yt_dlp"]), exist_ok=True)
-            tmp = paths["yt_dlp"] + ".new"
-            try:
-                fetch(_YTDLP_URL, None, tmp, None)
-                if not verify(tmp):
-                    raise RuntimeError(
-                        "Checksum yt-dlp không khớp — không thay file cũ"
-                    )
-                os.replace(tmp, paths["yt_dlp"])
-            finally:
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-            return True
+    # Bridge chạy đơn luồng nên không cần lock; vẫn ghi .new + os.replace atomic.
+    if force or not os.path.exists(paths["yt_dlp"]):
+        os.makedirs(os.path.dirname(paths["yt_dlp"]), exist_ok=True)
+        tmp = paths["yt_dlp"] + ".new"
+        try:
+            fetch(_YTDLP_URL, None, tmp, None)
+            if not verify(tmp):
+                raise RuntimeError("Checksum yt-dlp không khớp — không thay file cũ")
+            os.replace(tmp, paths["yt_dlp"])
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        return True
     return False
 
 
@@ -895,7 +893,8 @@ def download_apps(
         dest = os.path.join(dest_dir, app["file"])
         sidecar = dest + ".sha256"
         # File đã tải đủ từ trước → dùng lại CHỈ khi khớp SHA-256 đã ghi lúc tải;
-        # thiếu/sai sidecar (file lạ hoặc bị sửa) → xoá và tải lại từ nguồn chính thức.
+        # thiếu/sai sidecar → tải lại từ nguồn (fetch ghi .part rồi os.replace nên
+        # KHÔNG xoá file cũ trước khi tải xong; offline vẫn giữ được bản đang có).
         if os.path.exists(dest) and os.path.getsize(dest) > 0:
             want = ""
             if os.path.isfile(sidecar):
@@ -919,12 +918,6 @@ def download_apps(
                 % app["file"],
                 "warn",
             )
-            for stale in (dest, sidecar):
-                try:
-                    if os.path.exists(stale):
-                        os.remove(stale)
-                except OSError:
-                    pass
         try:
             url = resolve(app)
         except AppSourceError as e:
@@ -1793,7 +1786,21 @@ _TWEAK_UNUNDOABLE = {
     "widgets": "Widgets đã gỡ khỏi hệ thống — không thể hoàn tác tự động (cần cài lại từ Microsoft Store).",
 }
 
-_TWEAK_PS_TIMEOUT = {"windowsai": 240, "telemetry": 90}
+# Hoàn tác một phần: registry/service/feature được khôi phục nhưng Appx đã gỡ
+# không thể cài lại offline → báo partial + error để UI không báo thành công trọn vẹn.
+_TWEAK_PARTIAL_UNDO = {
+    "windowsai": "Đã khôi phục registry/service/feature Windows AI; Appx Copilot/OfficeHub đã gỡ cần cài lại từ Microsoft Store.",
+}
+
+
+def _tweak_ps_timeout(tid):
+    """Timeout script undo lấy từ chính op 'ps' trong _TWEAK_OPS (một nguồn sự thật)."""
+    for op in _TWEAK_OPS.get(tid, []):
+        if op and op[0] == "ps" and len(op) > 2:
+            return op[2]
+    return 60
+
+
 _EXPLORER_RESTART_TIDS = {"showext", "hiddenfiles", "startrecs"}
 
 
@@ -1926,7 +1933,7 @@ def _reg_query_value(path, name, runner=None):
     rc, out = runner(["reg", "query", path, "/v", name], timeout=15)
     if rc != 0:
         low = (out or "").lower()
-        if "timeout" in low or "quá hạn" in low or "timed out" in low:
+        if low.startswith("timeout") or "timed out" in low or low.startswith("quá hạn"):
             return {"exists": None, "error": "timeout"}
         return {"exists": False}
     for line in (out or "").splitlines():
@@ -2024,7 +2031,7 @@ def undo_tweak(tid, runner=None, snap_path=None):
                 "-Command",
                 script,
             ],
-            timeout=_TWEAK_PS_TIMEOUT.get(tid, 60),
+            timeout=_tweak_ps_timeout(tid),
         )
         if rc != 0:
             ok = False
@@ -2214,6 +2221,8 @@ def list_efi_partitions(runner=None, sysdrive=None):
     items = list dict {'letter','type','disk','part'}."""
     runner = runner or run_cmd
     sysdrive = (sysdrive or os.environ.get("SystemDrive", "C:")).rstrip(":").upper()
+    if not re.fullmatch(r"[A-Z]", sysdrive):
+        sysdrive = "C"
     script = (
         "Get-Partition -ErrorAction SilentlyContinue | Where-Object { "
         "$_.DriveLetter -and $_.DriveLetter -ne '%s' -and ( "
@@ -2523,6 +2532,7 @@ DL_AUDIO_FORMATS = (
     "FLAC (từ nguồn lossy — không tốt hơn gốc)",
     "WAV (từ nguồn lossy — file rất nặng)",
 )
+_DL_AUDIO_FORMAT_BY_KEY = {x.replace("—", "-"): x for x in DL_AUDIO_FORMATS}
 DL_VIDEO_QUALITIES = (
     "Tự động (Cao nhất)",
     "4K (Ultra HD — cần VLC)",
@@ -2871,6 +2881,11 @@ def download_ffmpeg_auto_redirect(app, paths):
         # list(set)[0] (thứ tự set không deterministic -> sót rác).
         for folder in top_folders:
             leftover = os.path.join(extract_root, folder)
+            # Không xoá nhầm chính thư mục ffmpeg đang cài nếu zip có top-folder trùng tên.
+            if os.path.normcase(os.path.abspath(leftover)) == os.path.normcase(
+                os.path.abspath(paths["ffmpeg_dir"])
+            ):
+                continue
             if os.path.exists(leftover):
                 shutil.rmtree(leftover, ignore_errors=True)
         if os.path.exists(zip_path):
@@ -3716,11 +3731,21 @@ def _vnu_kill_browser(profile_dir):
         import psutil
     except Exception:
         return
+    if not profile_dir:
+        return []
+    needle = os.path.normcase(os.path.abspath(profile_dir))
     killed = []
     for p in psutil.process_iter(["pid", "cmdline"]):
         try:
-            cmd = " ".join(p.info.get("cmdline") or [])
-            if profile_dir and profile_dir in cmd:
+            hit = False
+            for arg in p.info.get("cmdline") or []:
+                a = str(arg)
+                if a.lower().startswith("--user-data-dir="):
+                    val = a.split("=", 1)[1].strip().strip('"')
+                    if os.path.normcase(os.path.abspath(val)) == needle:
+                        hit = True
+                        break
+            if hit:
                 p.terminate()
                 killed.append(p)
         except Exception:
@@ -4353,7 +4378,7 @@ def _bridge_mas(kind, emit):
                     "-ExecutionPolicy",
                     "Bypass",
                     "-Command",
-                    ps_cmd,
+                    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + ps_cmd,
                 ],
                 capture_output=True,
                 text=True,
@@ -4375,7 +4400,10 @@ def _bridge_mas(kind, emit):
 
 
 def _bridge_office_download(kind, emit):
-    src = OFFICE_SOURCES.get(kind) or OFFICE_SOURCES["hs2024"]
+    src = OFFICE_SOURCES.get(kind)
+    if not src:
+        emit({"event": "done", "ok": False, "error": "kind Office không hợp lệ"})
+        return
     dest = os.path.join(os.path.expanduser("~"), "Desktop", src["file"])
     st = {"dl": 0, "last": -1}
 
@@ -4419,8 +4447,7 @@ def _bridge_download(a, emit):
     fmt = a.get("fmt") or DEFAULT_DL_AUDIO
     # Chuẩn hoá nhãn audio (chấp nhận cả '-'/'—' từ queue cũ) về đúng
     # DL_AUDIO_FORMATS — hợp đồng duy nhất với build_download_cmd.
-    _fmt_key = {x.replace("—", "-"): x for x in DL_AUDIO_FORMATS}
-    fmt = _fmt_key.get(str(fmt).replace("—", "-"), DEFAULT_DL_AUDIO)
+    fmt = _DL_AUDIO_FORMAT_BY_KEY.get(str(fmt).replace("—", "-"), DEFAULT_DL_AUDIO)
     qual = a.get("qual") or DL_VIDEO_QUALITIES[0]
     adapter = _BridgeAppAdapter(emit)
     low = url.lower()
@@ -4635,13 +4662,17 @@ def _bridge_app_download(a, emit):
             app = next(x for x in APP_SOURCES if x["key"] == key)
             path = res["paths"][key]
             if app.get("zip"):
-                # Portable (EVKey): giải nén rồi mở trực tiếp, không có wizard.
+                # Portable (EVKey): giải nén vào thư mục tạm, verify chữ ký TRƯỚC
+                # khi đưa vào thư mục chính thức và mở (không extract thẳng file lạ).
+                tmpdir = ""
                 try:
                     xdir = os.path.join(dest, app["key"])
+                    tmpdir = tempfile.mkdtemp(prefix=app["key"] + "_", dir=dest)
                     with zipfile.ZipFile(path) as zf:
-                        zf.extractall(xdir)
-                    target = os.path.join(xdir, app["run"].replace("/", os.sep))
-                    sig = authenticode_status(target)
+                        zf.extractall(tmpdir)
+                    rel_run = app["run"].replace("/", os.sep)
+                    target_tmp = os.path.join(tmpdir, rel_run)
+                    sig = authenticode_status(target_tmp)
                     if sig != "Valid":
                         on_log(
                             "❌ %s — chữ ký số bản portable không hợp lệ (%s) — không mở."
@@ -4654,6 +4685,11 @@ def _bridge_app_download(a, emit):
                         if app["key"] in res["ok"]:
                             res["ok"].remove(app["key"])
                         continue
+                    if os.path.isdir(xdir):
+                        shutil.rmtree(xdir, ignore_errors=True)
+                    os.replace(tmpdir, xdir)
+                    tmpdir = ""
+                    target = os.path.join(xdir, rel_run)
                     on_log(
                         "• %s là bản portable — giải nén và mở trực tiếp (không có wizard)."
                         % app["name"],
@@ -4666,6 +4702,12 @@ def _bridge_app_download(a, emit):
                         "❌ %s - không mở được bản portable: %s" % (app["name"], exc),
                         "danger",
                     )
+                    res["failed"].append((app["key"], str(exc)))
+                    if app["key"] in res["ok"]:
+                        res["ok"].remove(app["key"])
+                finally:
+                    if tmpdir and os.path.isdir(tmpdir):
+                        shutil.rmtree(tmpdir, ignore_errors=True)
                 continue
             on_log(
                 "▶ Mở cài đặt %s — bấm Next trong cửa sổ vừa hiện." % app["name"],
@@ -4689,12 +4731,26 @@ def _bridge_app_download(a, emit):
                     ["msiexec", "/i", path] if path.lower().endswith(".msi") else [path]
                 )
                 proc = subprocess.Popen(cmd)
-                proc.wait()
+                try:
+                    proc.wait(timeout=900)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    raise TimeoutError(
+                        "Bộ cài %s chạy quá 900 giây — đã dừng để không treo ứng dụng."
+                        % app["name"]
+                    )
                 on_log("✓ Đã dùng trình cài %s — sang app kế." % app["name"], "ok")
             except Exception as exc:
                 on_log(
                     "❌ %s - không mở được bản cài: %s" % (app["name"], exc), "danger"
                 )
+                res["failed"].append((app["key"], str(exc)))
+                if app["key"] in res["ok"]:
+                    res["ok"].remove(app["key"])
         failed = res.get("failed") or []
         for key, reason in failed:
             on_log("❌ %s - %s" % (names.get(key, key), reason), "danger")
@@ -5234,7 +5290,12 @@ def stage_update(manifest, pid=None):
             ":verify_ok",
         ]
         lines += cleanup_lines
-        lines += ['del "%~f0"', "exit /b 0", ":rollback"]
+        if have_src:
+            # Cập nhật thành công → không giữ bản sao source-code.bak đầy đủ trong thư mục cài.
+            lines.append('if exist "%s" rmdir /S /Q "%s" 2>nul' % (src_bak, src_bak))
+        # Tự xoá script kiểu `(goto)` để cmd không báo "batch file cannot be found"
+        # (del "%~f0" rồi còn dòng sau làm cmd trả mã 1).
+        lines += ['(goto) 2>nul & del "%~f0" >nul 2>&1', ":rollback"]
         lines.append(
             'if exist "%s.bak" copy /Y "%s.bak" "%s" >nul' % (target, target, target)
         )
@@ -5246,7 +5307,10 @@ def stage_update(manifest, pid=None):
                 % (src_bak, src_dst, src_dst),
             ]
         lines += cleanup_lines
-        lines += ['start "" "%s"' % target, 'del "%~f0"']
+        lines += [
+            'start "" "%s"' % target,
+            '(goto) 2>nul & del "%~f0" >nul 2>&1',
+        ]
         body = "\r\n".join(lines) + "\r\n"
         # UTF-8 + chcp 65001 để đường dẫn có dấu tiếng Việt không bị thay '?'.
         with open(script, "w", encoding="utf-8", newline="") as f:
@@ -5307,13 +5371,12 @@ def stage_update(manifest, pid=None):
         "goto verify_start",
         ":verify_ok",
         'del /Q "%s" 2>nul' % tmp_exe,
-        'del "%~f0"',
-        "exit /b 0",
+        '(goto) 2>nul & del "%~f0" >nul 2>&1',
         ":rollback",
         'if exist "%s.bak" copy /Y "%s.bak" "%s" >nul' % (target, target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'start "" "%s"' % target,
-        'del "%~f0"',
+        '(goto) 2>nul & del "%~f0" >nul 2>&1',
     ]
     body = "\r\n".join(lines) + "\r\n"
     with open(script, "w", encoding="utf-8", newline="") as f:
@@ -5495,24 +5558,6 @@ def bridge_handle(req):
                 for k, v in OFFICE_SOURCES.items()
             ]
         }
-    if cmd == "run_tweak":
-        tid = a.get("id", "")
-        try:
-            snap = snapshot_tweak(tid)
-            ok = run_tweak(tid)
-            return {
-                "ok": bool(ok),
-                "id": tid,
-                "snapshot": len(snap.get("entries") or []),
-            }
-        except Exception as exc:
-            return {"ok": False, "id": tid, "error": str(exc)}
-    if cmd == "undo_tweak":
-        tid = a.get("id", "")
-        try:
-            return {"ok": bool(undo_tweak(tid)), "id": tid}
-        except Exception as exc:
-            return {"ok": False, "id": tid, "error": str(exc)}
     if cmd == "run_tweaks":
         ids = a.get("ids") or []
         if not ids:
@@ -5562,7 +5607,18 @@ def bridge_handle(req):
                 out.append({"id": tid, "ok": False, "error": _TWEAK_UNUNDOABLE[tid]})
                 continue
             try:
-                out.append({"id": tid, "ok": bool(undo_tweak(tid))})
+                ok_u = bool(undo_tweak(tid))
+                if ok_u and tid in _TWEAK_PARTIAL_UNDO:
+                    out.append(
+                        {
+                            "id": tid,
+                            "ok": False,
+                            "partial": True,
+                            "error": _TWEAK_PARTIAL_UNDO[tid],
+                        }
+                    )
+                else:
+                    out.append({"id": tid, "ok": ok_u})
             except Exception as exc:
                 out.append({"id": tid, "ok": False, "error": str(exc)})
         if any(x.get("ok") and x.get("id") in _EXPLORER_RESTART_TIDS for x in out):

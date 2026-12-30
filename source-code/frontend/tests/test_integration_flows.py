@@ -482,6 +482,15 @@ def test_app_install(mod):
             mod._bridge_app_download(
                 {"keys": ["evkey", "exeapp", "msiapp"]}, events_bad.append
             )
+            # Lỗi mở installer ở Phase B phải tính vào failed (không báo ok=true).
+            mod.authenticode_status = lambda p: "Valid"
+
+            def _popen_boom(*a, **kw):
+                raise OSError("boom-installer")
+
+            mod.subprocess.Popen = _popen_boom
+            events_err = []
+            mod._bridge_app_download({"keys": ["exeapp"]}, events_err.append)
         finally:
             (
                 mod.APP_SOURCES,
@@ -501,6 +510,16 @@ def test_app_install(mod):
             and started == started_before
             and popened == popened_before,
             str(done_bad),
+        )
+        done_err = events_err[-1]
+        ok(
+            "app_download lỗi mở installer Phase B → failed, không ok=true",
+            done_err.get("event") == "done"
+            and done_err.get("ok") is False
+            and done_err.get("ok_count") == 0
+            and done_err.get("failed_count") == 1
+            and "boom-installer" in done_err.get("error", ""),
+            str(done_err),
         )
         done = events[-1]
         ok(

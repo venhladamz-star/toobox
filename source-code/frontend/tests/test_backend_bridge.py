@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.4", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.5", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -485,6 +485,25 @@ def main():
             ),
             ai_cmd[:80],
         )
+        orig_undo_fn = mod.undo_tweak
+        orig_has_snap = mod.has_tweak_snapshot
+        try:
+            mod.has_tweak_snapshot = lambda tid: tid == "windowsai"
+            mod.undo_tweak = lambda tid: True
+            br_ai = mod.bridge_handle(
+                {"cmd": "undo_tweaks", "args": {"ids": ["windowsai"]}}
+            )
+        finally:
+            mod.undo_tweak = orig_undo_fn
+            mod.has_tweak_snapshot = orig_has_snap
+        ok(
+            "undo_tweaks báo windowsai là hoàn tác một phần (không ok=true)",
+            br_ai.get("ok") is False
+            and br_ai["results"][0].get("ok") is False
+            and br_ai["results"][0].get("partial") is True
+            and "Store" in br_ai["results"][0].get("error", ""),
+            str(br_ai),
+        )
         snap_t = Path(td) / "timeout.json"
         snap_t.write_text(
             json.dumps(
@@ -850,8 +869,10 @@ def main():
             version=lambda p: "",
         )
         ok(
-            "ensure_deno verify lỗi → xoá .zip tạm",
-            deno_st == "failed" and not Path(str(deno_exe) + ".zip").exists(),
+            "ensure_deno verify lỗi → xoá .zip/.new tạm",
+            deno_st == "failed"
+            and not Path(str(deno_exe) + ".zip").exists()
+            and not Path(str(deno_exe) + ".new").exists(),
             deno_st,
         )
 
@@ -943,7 +964,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.4"
+            and v["data"]["version"] == "3.1.5"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1004,7 +1025,7 @@ def main():
         ok("open_path empty → error", op["ok"] is False)
         _, lines = br.call("open_path", {"path": r"C:\khong-ton-tai-xyz-12345"})
         op2 = json.loads(lines[0])["data"]
-        ok("open_path không tồn tại → từ chối", op2["ok"] is False)
+        ok("open_path ngoài allowlist → từ chối", op2["ok"] is False)
         _, lines = br.call(
             "vnu_open_url", {"url": "file:///C:/Windows/System32/calc.exe"}
         )
@@ -1056,12 +1077,12 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.4" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.5" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
         "không còn class App (Tk UI)",
-        not re.search(r"^class App\b", src, re.M) and "OFFICE_SOURCES = {" in src,
+        not re.search(r"^class App\b", src, re.M),
     )
 
     print(f"\nALL PASS ({len(PASS)} tests)")

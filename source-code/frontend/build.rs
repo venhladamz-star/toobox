@@ -3,7 +3,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let version = std::env::var("CARGO_PKG_VERSION")
+        .expect("CARGO_PKG_VERSION phải có khi Cargo chạy build script");
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/logo.ico");
     res.set("ProductName", "Toolbox");
