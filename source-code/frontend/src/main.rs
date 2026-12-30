@@ -108,7 +108,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.4.0";
+const APP_VERSION: &str = "2.5.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -304,6 +304,7 @@ enum Message {
     RefreshRestorePoints,
     SelectRestorePoint(u32),
     ApplyRestorePoint,
+    DeleteRestorePoint,
     CloseRequested(iced::window::Id),
     Tick,
 }
@@ -1148,6 +1149,20 @@ impl App {
                     self.restore_points = pts;
                 }
             }
+            Some("delete_restore_point") => {
+                if data["ok"].as_bool() == Some(false) {
+                    let err = data["error"].as_str().unwrap_or("thất bại");
+                    self.push_log(format!("❌ Xoá điểm khôi phục thất bại: {err}"));
+                    self.detail = "Không xoá được điểm khôi phục.".into();
+                } else {
+                    let msg = data["message"]
+                        .as_str()
+                        .unwrap_or("Đã xoá điểm khôi phục.");
+                    self.push_log(format!("✓ {msg}"));
+                    self.restore_selected = None;
+                    self.detail = "Đã xoá điểm khôi phục.".into();
+                }
+            }
             Some("open_path") | Some("vnu_open_url") => {}
             Some("vnu_parse") => {
                 if let Some(rep) = data["report"].as_str() {
@@ -1227,7 +1242,11 @@ impl App {
             if matches!(finished, Some("windows_status")) && self.tab == 2 {
                 self.start_backend("office_status", json!({}));
                 chained = true;
-            } else if matches!(finished, Some("restore_point")) && self.tab == 3 {
+            } else if matches!(
+                finished,
+                Some("restore_point") | Some("delete_restore_point")
+            ) && self.tab == 3
+            {
                 self.restore_loaded = true;
                 self.start_backend("restore_points", json!({}));
                 chained = true;
@@ -1630,6 +1649,15 @@ impl App {
                     self.confirm_action = Some("restore_point");
                 }
             }
+            Message::DeleteRestorePoint => {
+                if self.restore_selected.is_none() {
+                    self.push_log("⚠ Hãy chọn 1 điểm khôi phục trước khi xoá.");
+                } else if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some("delete_restore_point");
+                }
+            }
             Message::EfiScan => {
                 if self.start_backend("efi_scan", json!({})) {
                     self.progress = 0.0;
@@ -1704,6 +1732,20 @@ impl App {
                                     self.detail = "Đang khôi phục hệ thống…".into();
                                     self.push_log(format!(
                                         "▶ Khôi phục hệ thống về điểm #{seq} — máy sẽ khởi động lại!"
+                                    ));
+                                }
+                            }
+                        }
+                        "delete_restore_point" => {
+                            if let Some(seq) = self.restore_selected {
+                                if self.start_backend(
+                                    "delete_restore_point",
+                                    json!({"seq": seq}),
+                                ) {
+                                    self.progress = 0.0;
+                                    self.detail = "Đang xoá điểm khôi phục…".into();
+                                    self.push_log(format!(
+                                        "▶ Xoá điểm khôi phục hệ thống #{seq}…"
                                     ));
                                 }
                             }
@@ -1836,7 +1878,7 @@ impl App {
             column![
                 text("ENGINE").size(10).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.4.0 · {}", self.backend_version))
+                text(format!("v2.5.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -1868,7 +1910,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.4.0").size(11).color(pal().dim),
+                        text("v2.5.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -2554,14 +2596,17 @@ impl App {
                 btn_secondary("Tải lại", Message::RefreshRestorePoints),
             ]
             .align_y(iced::Center),
-            text("Windows System Restore — chọn 1 điểm rồi khôi phục (cần quyền Admin; máy sẽ khởi động lại).")
+            text("Windows System Restore — chọn 1 điểm rồi khôi phục hoặc xoá (cần quyền Admin; khôi phục sẽ khởi động lại).")
                 .size(12)
                 .color(pal().muted),
             rp_body,
-            row![btn_danger(
-                "Khôi phục về điểm đã chọn",
-                Message::ApplyRestorePoint
-            )]
+            row![
+                btn_danger(
+                    "Khôi phục về điểm đã chọn",
+                    Message::ApplyRestorePoint
+                ),
+                btn_secondary("Xoá điểm đã chọn", Message::DeleteRestorePoint),
+            ]
             .spacing(8),
         ]
         .spacing(10));
@@ -3196,6 +3241,10 @@ fn time_hm() -> (u16, u16, u16) {
 static SINGLE_MUTEX: AtomicIsize = AtomicIsize::new(0);
 
 fn acquire_single_instance() -> bool {
+    // Cho phép chạy nhiều instance khi test/dev (mặc định vẫn single-instance).
+    if std::env::var("TOOLBOX_ALLOW_MULTI").as_deref() == Ok("1") {
+        return true;
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateMutexW(attrs: *mut std::ffi::c_void, owner: i32, name: *const u16) -> *mut std::ffi::c_void;
@@ -3967,6 +4016,9 @@ fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
         }
         "restore_point" => {
             "Khôi phục hệ thống về điểm đã chọn? Máy sẽ KHỞI ĐỘNG LẠI và mọi thay đổi sau thời điểm đó sẽ mất."
+        }
+        "delete_restore_point" => {
+            "Xoá điểm khôi phục đã chọn? Không thể hoàn tác (chỉ xoá điểm khôi phục này, không đụng dữ liệu cá nhân)."
         }
         _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.",
     };

@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 
 
 class DummyStream(io.StringIO):
@@ -1030,6 +1030,60 @@ def restore_to_point(seq, runner=None):
         first = err[0] if err else "mã thoát %s" % rc
         raise RuntimeError(first[:240])
     return True
+
+
+def _remove_restore_point_win(seq):
+    """Gọi Windows API srclient.dll!SRRemoveRestorePoint(seq); trả mã lỗi (0 = OK)."""
+    try:
+        dll = ctypes.WinDLL("srclient.dll")
+    except Exception as exc:
+        raise RuntimeError("Không mở được srclient.dll: %s" % exc)
+    try:
+        fn = dll.SRRemoveRestorePoint
+    except AttributeError:
+        raise RuntimeError(
+            "Phiên bản Windows này không hỗ trợ xoá điểm khôi phục "
+            "(thiếu SRRemoveRestorePoint)."
+        )
+    fn.argtypes = [ctypes.c_uint32]
+    fn.restype = ctypes.c_uint32
+    return int(fn(int(seq)))
+
+
+def delete_restore_point(seq, remover=None):
+    """Xoá đúng 1 System Restore Point theo SequenceNumber (cần Admin).
+
+    Dùng Windows API `SRRemoveRestorePoint` (srclient.dll) — chỉ xoá điểm khôi
+    phục được chọn, không đụng dữ liệu cá nhân hay các điểm khác.
+    Trả (True, thông_điệp).
+    """
+    try:
+        n = int(seq)
+    except Exception:
+        raise ValueError("Số thứ tự điểm khôi phục không hợp lệ.")
+    if n <= 0:
+        raise ValueError("Số thứ tự điểm khôi phục không hợp lệ.")
+    if remover is None:
+        if not _is_admin():
+            raise RuntimeError(
+                "Cần chạy Toolbox bằng quyền Admin để xoá điểm khôi phục."
+            )
+        remover = _remove_restore_point_win
+    code = remover(n)
+    if code is None:
+        raise RuntimeError("Không đọc được kết quả xoá điểm khôi phục.")
+    code = int(code)
+    if code != 0:
+        reasons = {
+            5: "bị từ chối quyền (cần chạy Admin)",
+            87: "số thứ tự không hợp lệ",
+            1168: "không tìm thấy điểm khôi phục",
+        }
+        raise RuntimeError(
+            "Không xoá được điểm khôi phục #%d (%s, mã %d)."
+            % (n, reasons.get(code, "lỗi Windows"), code)
+        )
+    return True, "Đã xoá điểm khôi phục #%d." % n
 
 
 POST_TWEAKS = [
@@ -4617,6 +4671,12 @@ def bridge_handle(req):
             return {"points": list_restore_points()}
         except Exception as exc:
             return {"points": [], "error": str(exc)}
+    if cmd == "delete_restore_point":
+        try:
+            _ok, msg = delete_restore_point(a.get("seq"))
+            return {"ok": True, "message": msg}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
     if cmd == "vnu_open_url":
         url = str(a.get("url") or "https://dangkyhoc.vnu.edu.vn/dang-nhap").strip()
         try:

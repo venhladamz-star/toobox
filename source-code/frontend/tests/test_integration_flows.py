@@ -1405,7 +1405,11 @@ def test_wrappers(mod):
     finally:
         mod.OFFICE_PATHS = orig_paths
 
-    orig_list_rp, orig_restore_rp = mod.list_restore_points, mod.restore_to_point
+    orig_list_rp, orig_restore_rp, orig_del_rp = (
+        mod.list_restore_points,
+        mod.restore_to_point,
+        mod.delete_restore_point,
+    )
     try:
         mod.list_restore_points = lambda: [
             {
@@ -1451,8 +1455,31 @@ def test_wrappers(mod):
             ev2[-1].get("ok") is False and "Admin" in ev2[-1].get("error", ""),
             str(ev2[-1]),
         )
+        got_del = []
+        mod.delete_restore_point = lambda seq: (
+            got_del.append(seq) or (True, "Đã xoá điểm khôi phục #%s." % seq)
+        )
+        rd = mod.bridge_handle({"cmd": "delete_restore_point", "args": {"seq": 12}})
+        ok(
+            "bridge delete_restore_point xoá đúng seq",
+            got_del == [12] and rd.get("ok") is True and "#12" in rd.get("message", ""),
+            str(rd),
+        )
+        mod.delete_restore_point = lambda seq: (_ for _ in ()).throw(
+            RuntimeError("Cần chạy Toolbox bằng quyền Admin")
+        )
+        rd2 = mod.bridge_handle({"cmd": "delete_restore_point", "args": {"seq": 12}})
+        ok(
+            "bridge delete_restore_point báo lỗi quyền",
+            rd2.get("ok") is False and "Admin" in rd2.get("error", ""),
+            str(rd2),
+        )
     finally:
-        mod.list_restore_points, mod.restore_to_point = orig_list_rp, orig_restore_rp
+        mod.list_restore_points, mod.restore_to_point, mod.delete_restore_point = (
+            orig_list_rp,
+            orig_restore_rp,
+            orig_del_rp,
+        )
 
 
 def main():

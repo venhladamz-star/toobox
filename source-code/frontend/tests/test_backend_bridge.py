@@ -6,6 +6,7 @@ Không cần mạng, không sửa registry thật, không mở app/trình duyệ
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib.util
 import io
@@ -94,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "2.4.0", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "2.5.0", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -399,6 +400,58 @@ def main():
             ok("restore_to_point(yêu cầu Admin)", False)
         except RuntimeError as exc:
             ok("restore_to_point yêu cầu Admin", "Admin" in str(exc), str(exc))
+    del_calls = []
+
+    def fake_remover(seq):
+        del_calls.append(seq)
+        return 0
+
+    d_ok, d_msg = mod.delete_restore_point(7, remover=fake_remover)
+    ok(
+        "delete_restore_point gọi SRRemoveRestorePoint đúng seq",
+        d_ok is True and "#7" in d_msg and del_calls == [7],
+        str((d_ok, d_msg, del_calls)),
+    )
+    for bad in (0, "abc", -3):
+        try:
+            mod.delete_restore_point(bad, remover=fake_remover)
+            ok("delete_restore_point chặn seq không hợp lệ", False)
+        except ValueError:
+            ok("delete_restore_point chặn seq không hợp lệ", True)
+            break
+    try:
+        mod.delete_restore_point(7, remover=lambda seq: 5)
+        ok("delete_restore_point báo lỗi quyền", False)
+    except RuntimeError as exc:
+        ok("delete_restore_point báo lỗi quyền", "Admin" in str(exc), str(exc))
+    try:
+        mod.delete_restore_point(7, remover=lambda seq: 1168)
+        ok("delete_restore_point mã Windows lỗi", False)
+    except RuntimeError as exc:
+        ok(
+            "delete_restore_point mã Windows lỗi",
+            "không tìm thấy" in str(exc) and "1168" in str(exc),
+            str(exc),
+        )
+    try:
+        mod.delete_restore_point(7, remover=lambda seq: None)
+        ok("delete_restore_point kết quả rỗng → lỗi", False)
+    except RuntimeError as exc:
+        ok("delete_restore_point kết quả rỗng → lỗi", True, str(exc))
+    # srclient.dll phải export SRRemoveRestorePoint (kiểm tra không gọi hàm)
+    try:
+        _dll = ctypes.WinDLL("srclient.dll")
+        _fn = _dll.SRRemoveRestorePoint
+        has_fn = _fn is not None
+    except Exception:
+        has_fn = False
+    ok("srclient.dll export SRRemoveRestorePoint", has_fn)
+    if not mod._is_admin():
+        try:
+            mod.delete_restore_point(1)
+            ok("delete_restore_point(yêu cầu Admin)", False)
+        except RuntimeError as exc:
+            ok("delete_restore_point yêu cầu Admin", "Admin" in str(exc), str(exc))
 
     # Checksum aria2c / ffmpeg
     installed_paths = mod.get_toolbox_paths()
@@ -470,7 +523,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "2.4.0"
+            and v["data"]["version"] == "2.5.0"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -574,7 +627,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.4.0" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.5.0" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
