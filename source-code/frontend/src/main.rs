@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.0";
+const APP_VERSION: &str = "3.1.1";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -228,7 +228,7 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// ── Motion system (v3.1.0) ─────────────────────────────────────────────
+// ── Motion system (v3.1.1) ─────────────────────────────────────────────
 // Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
@@ -517,6 +517,7 @@ struct App {
     retry_due: Option<Instant>,
     retry_attempt: u8,
     last_error: Option<(String, Option<DlJob>)>,
+    current_job_error_detail: Option<String>,
     dl_playlist: bool,
     dl_cookies: bool,
     dl_sponsorblock: bool,
@@ -563,7 +564,7 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
-    // Motion system / v3.1.0
+    // Motion system / v3.1.1
     boot_ready: bool,
     boot_at: Instant,
     reduce_motion: bool,
@@ -607,6 +608,7 @@ impl Default for App {
             retry_due: None,
             retry_attempt: 0,
             last_error: None,
+            current_job_error_detail: None,
             dl_playlist: false,
             dl_cookies: false,
             dl_sponsorblock: false,
@@ -1070,6 +1072,7 @@ impl App {
             self.retry_due = None;
             self.retry_job = None;
             self.last_error = None;
+            self.current_job_error_detail = None;
             self.current_job = Some(job.clone());
             self.current_job_started = Some(SystemTime::now());
             self.progress = 0.0;
@@ -1227,8 +1230,25 @@ impl App {
             }
             "line" => {
                 if let Some(t) = v["text"].as_str() {
-                    if !t.trim().is_empty() {
-                        self.push_log(t.trim().to_string());
+                    let trimmed = t.trim();
+                    if !trimmed.is_empty() {
+                        // Ghi lại dòng ERROR thật của job tải hiện tại (không lẫn log job cũ)
+                        // để báo nguyên nhân thân thiện khi yt-dlp chỉ trả "mã thoát 1".
+                        if self.pending == Some("download_start")
+                            && self.current_job_error_detail.is_none()
+                        {
+                            let low = trimmed.to_lowercase();
+                            if trimmed.contains("ERROR:")
+                                || low.contains("failed to resolve")
+                                || low.contains("http error")
+                                || low.contains("unable to download")
+                                || low.contains("timed out")
+                            {
+                                self.current_job_error_detail =
+                                    Some(trimmed.chars().take(300).collect());
+                            }
+                        }
+                        self.push_log(trimmed.to_string());
                     }
                 }
             }
@@ -1308,6 +1328,7 @@ impl App {
                         self.retry_due = None;
                         self.retry_job = None;
                         self.last_error = None;
+                        self.current_job_error_detail = None;
                         let file = v["file"].as_str().unwrap_or("").trim().to_string();
                         let folder = v["folder"].as_str().unwrap_or("").trim().to_string();
                         if let Some(job) = self.current_job.clone() {
@@ -1358,17 +1379,7 @@ impl App {
                     // yt-dlp thường chỉ trả "mã thoát 1": lấy dòng ERROR gần nhất trong log
                     // để báo đúng nguyên nhân (DNS/mạng/403/404…).
                     let detail = if pending == Some("download_start") {
-                        self.log
-                            .iter()
-                            .take(16)
-                            .find(|l| {
-                                let low = l.to_lowercase();
-                                l.contains("ERROR:")
-                                    || low.contains("failed to resolve")
-                                    || low.contains("http error")
-                                    || low.contains("unable to download")
-                            })
-                            .cloned()
+                        self.current_job_error_detail.take()
                     } else {
                         None
                     };
@@ -1438,6 +1449,7 @@ impl App {
                         self.retry_due = None;
                         self.retry_job = None;
                         self.last_error = None;
+                        self.current_job_error_detail = None;
                         self.detail = "Đã hủy tải.".into();
                         self.toast(ToastKind::Info, "Đã hủy tải", "Đã dừng và dọn file tạm.");
                     } else {
@@ -1826,6 +1838,11 @@ impl App {
             self.cancelling_download = false;
             if was_cancel {
                 self.progress = 0.0;
+                self.retry_attempt = 0;
+                self.retry_due = None;
+                self.retry_job = None;
+                self.last_error = None;
+                self.current_job_error_detail = None;
                 self.push_log("■ Đã hủy tải.");
                 self.detail = "Đã hủy tải.".into();
                 if let Some(job) = self.current_job.clone() {
