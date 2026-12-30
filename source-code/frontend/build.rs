@@ -3,14 +3,15 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/logo.ico");
     res.set("ProductName", "Toolbox");
     res.set("FileDescription", "Toolbox — bộ công cụ tiện ích Windows");
-    res.set("ProductVersion", "3.1.3");
-    res.set("FileVersion", "3.1.3");
+    res.set("ProductVersion", &version);
+    res.set("FileVersion", &version);
     res.set("OriginalFilename", "Toolbox.exe");
     if let Err(err) = res.compile() {
-        println!("cargo:warning=winresource: {err}");
+        panic!("winresource failed: {err}");
     }
 }

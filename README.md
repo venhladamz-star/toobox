@@ -1,26 +1,27 @@
-# Toolbox v3.1.3
+# Toolbox v3.1.4
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.1.3`:
+Vào mục **Releases** → bản mới nhất `v3.1.4`:
 
 - `Toolbox.exe` — app chính (tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode).
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source.
-- `Toolbox-v3.1.3-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
+- `Toolbox-v3.1.4-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
 - `RevoUninstallerPro-5.5.4-x64-Setup.exe` — bộ cài Revo Uninstaller Pro (giữ nguyên như cũ).
 
-## Có gì ở v3.1.3 (audit vòng 2 — 4 subagent)
+## Có gì ở v3.1.4 (audit vòng 3 — 4 subagent)
 
-- **High — Restore Point an toàn:** lưu `confirm_seq` lúc mở xác nhận, banner hiện `#seq`, khoá đổi checkbox khi đang chờ xác nhận, ConfirmYes dùng đúng seq đã lưu (không thể khôi phục/xoá nhầm điểm).
-- **Toàn vẹn:** FFmpeg offline/tải lỗi chỉ dùng bản khớp SHA-256 (fail-closed); gói cập nhật có backup + rollback cả `source-code`, check errorlevel, từ chối PID ≤ 0, script UTF-8 + `chcp 65001`; `ensure_ytdlp` timeout `--version` giữ bản hiện tại (không tải lại 23 MB); `_safe_rel_path` chặn `..`/trailing dot/space/ADS; `ffmpeg_zip_top_folders` lọc tên an toàn; tweak id validate regex.
-- **Lỗi & bảo mật:** tách đúng `speed`/`eta` (không còn hiện `%` ở tốc độ); lỗi hết dung lượng tiếng Việt là lỗi vĩnh viễn (không retry); `open_path` allowlist downloads/apps + báo lỗi khi `open_path`/`vnu_open_url` thất bại; `open_path_native` chỉ mở file media trong thư mục Toolbox (chặn exe/bat/cmd/ps1/lnk từ history.json); `vnu_login` chỉ nhận URL http/https.
-- **UI/UX:** đủ WCAG AA cho accent/dim/danger (có test); `reduce_motion` tắt cả toast/skeleton; ẩn tray kiểm tra `tray::is_ready`; kéo-thả strip BOM, O(n) + tối đa 100 link, save queue 1 lần, không mất job đầu khi bridge chưa sẵn sàng; id ổn định cho queue/history (không trỏ nhầm khi danh sách đổi); settings throttle có flush tự động; suspend yêu cầu đủ cây; probe không gọi trùng khi đang probe; toast `save_log` đúng kết quả; docs sửa 9 mục/10px/token mới.
-- **Dọn code:** bỏ `_update_dl_progress_ui`, `DNS_SERVERS`, `PING_TARGETS`, `_bridge_is_admin`, biến chết, gộp `run_cmd`/`_run_cmd`; bỏ arm chết `vnu_parse`; backend 139 định nghĩa top-level không trùng/không import thừa.
-- Test: **81** backend-bridge + **78** integration + **9** Rust unit = **168 PASS**; build 0 lỗi/0 warning; smoke UI v3.1.3 OK.
-- Giữ nguyên từ v3.1.x/v3.0.0: chip CLIPBOARD, kéo-thả `.txt`, auto-retry 2 lần, error banner, lịch sử Xong/Đã huỷ/Lỗi + Mở/↻, toast action, tray Mở thư mục tải, motion system, quiet chrome, drawer Cài đặt, palette Ctrl+K, Sau Cài Win 1 nút Tối ưu an toàn.
+- **High — Restore Point không còn lặp vô hạn:** lỗi tải (vd thiếu Admin) giữ `restore_loaded=true` + lưu `restore_error`; chỉ thử lại khi mở tab hoặc bấm Tải lại; thêm chốt `restore_error.is_empty()` ở auto-chain.
+- **Single-instance:** instance 2 tìm đúng cửa sổ process khác (kể cả đang ẩn tray), `ShowWindow(SW_RESTORE)` + `SetForegroundWindow` rồi thoát.
+- **Toàn vẹn:** FFmpeg fail-closed khi zip thiếu `ffmpeg.exe` (không ghi SHA giả), thay file atomic qua `.new`; updater kiểm tra backup, rollback `source-code` bằng `/MIR`, giới hạn chờ PID 60s, retry khởi động 30s, dọn `%TEMP%\ToolboxUpdate`; `ensure_deno` xoá `.zip` cả khi lỗi; `_reg_query_value` phân biệt timeout (`exists=None`) không xoá nhầm registry; `_bridge_download` kill child trong `finally`.
+- **Undo tweak thật:** `windowsai` có script khôi phục service/feature/EndOfLife; `widgets` lưu snapshot đánh dấu và báo rõ không thể hoàn tác (không tính thành công).
+- **An toàn tải app:** bắt buộc chữ ký Authenticode `Valid` cho installer/portable EVKey (không Valid → không chạy, ghi failed); chặn host lạ sau khi scrape (`resolve_app_url`); yt-dlp ép UTF-8 (`PYTHONIOENCODING`/`PYTHONUTF8`); parser `TB|` dùng chung `parse_tb_progress_line` + test FakePopen.
+- **UI/UX:** toast bọc `opaque` không click xuyên; panel phải cuộn được ở 980×620; PowerShell xuất UTF-8 (tiếng Việt không thành `?`); rollback resume khi suspend lỗi giữa chừng; WCAG cho icon toast/log `↩`, `btn_tiny` ≥24px; checkbox Restore Point disabled thật khi chờ xác nhận; probe không kẹt khi bridge lỗi; mở thư mục tải trực tiếp không chặn khi bận; `free_disk_info` đọc thư mục cài + cache lỗi; lọc placeholder `--:--`/`Unknown`/`---b/s`; check_update timeout 10s; palette luôn có lệnh Đóng; ghi atomic queue/history; lưu `restore_point` vào settings; `build.rs` lấy version từ Cargo + fail nếu resource lỗi.
+- **Dọn code/docs:** bỏ `parse_ytdlp_progress_line`, nhánh chết `__bridge_end__`/`TB|` thô; gộp trùng `ShellExecuteW`, kill/wait bridge, `tiktok/want_cookies`, validate seq Restore Point, điều kiện VNU, ps_cmds MAS; bỏ tham số `preferred` chết; `time_hm` gọn; `load_theme_pref` đọc settings 1 lần; `DL_AUDIO_FORMATS` được dùng chuẩn hoá nhãn; README/DESIGN sửa typo, version 3.1.4; test Admin ổn định (không phụ thuộc quyền/aria2c cài sẵn), thêm test hồi quy.
+- Test: **89** backend-bridge + **80** integration + **9** Rust unit = **178 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
 
@@ -34,7 +35,7 @@ Vào mục **Releases** → bản mới nhất `v3.1.3`:
     └── frontend/ (Rust/iced + tests + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.3-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.4-full.zip` ở Releases.
 
 ## Build lại
 

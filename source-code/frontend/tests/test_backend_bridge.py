@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.3", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.4", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -211,8 +211,12 @@ def main():
         ],
         str(opts),
     )
-    p = mod.parse_ytdlp_progress_line("TB| 42.5%| 1.2MiB/s| 00:10")
-    ok("parse_ytdlp_progress_line", p[0] == 42.5 and "1.2MiB/s" in p[1], str(p))
+    pct_p, speed_p, eta_p = mod.parse_tb_progress_line("TB| 42.5%| 1.2MiB/s| 00:10")
+    ok(
+        "parse_tb_progress_line tách pct/speed/eta",
+        pct_p == 42.5 and speed_p == "1.2MiB/s" and eta_p == "00:10",
+        str((pct_p, speed_p, eta_p)),
+    )
     parsed = mod.parse_ospp_status(
         "LICENSE NAME: Office 19\nLICENSE STATUS: ---NOTIFICATIONS---\n"
         "ERROR CODE: 0xC004F009\nERROR DESCRIPTION: The grace period expired.\n"
@@ -452,6 +456,60 @@ def main():
             and calls[-1][0] == "powershell",
             f"calls={len(calls)}",
         )
+        calls.clear()
+        snap_w = Path(td) / "widgets.json"
+        mod.snapshot_tweak("widgets", snap_path=snap_w)
+        ok(
+            "widgets có snapshot đánh dấu nhưng undo báo False (không thể hoàn tác)",
+            snap_w.exists()
+            and mod.undo_tweak("widgets", runner=fake_runner, snap_path=snap_w) is False
+            and calls == [],
+        )
+        calls.clear()
+        snap_ai = Path(td) / "windowsai.json"
+        mod.snapshot_tweak(
+            "windowsai",
+            query=lambda p, n: {"exists": False},
+            snap_path=snap_ai,
+        )
+        ai_cmd = " ".join(calls[0]) if calls else ""
+        calls.clear()
+        ai_ok = mod.undo_tweak("windowsai", runner=fake_runner, snap_path=snap_ai)
+        ai_ps = [" ".join(c) for c in calls if c and c[0] == "powershell"]
+        ok(
+            "undo windowsai chạy script khôi phục service/feature",
+            ai_ok is True
+            and any(
+                "WSAIFabricSvc" in x and "Enable-WindowsOptionalFeature" in x
+                for x in ai_ps
+            ),
+            ai_cmd[:80],
+        )
+        snap_t = Path(td) / "timeout.json"
+        snap_t.write_text(
+            json.dumps(
+                {
+                    "tid": "menu",
+                    "entries": [
+                        {
+                            "path": r"HKCU\Software\ToolboxTest",
+                            "name": "Y",
+                            "type": "REG_SZ",
+                            "value": "v",
+                            "old": {"exists": None, "error": "timeout"},
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        calls.clear()
+        timeout_ok = mod.undo_tweak("menu", runner=fake_runner, snap_path=snap_t)
+        ok(
+            "undo old.exists=None (timeout) → không reg delete",
+            timeout_ok is False and calls == [],
+            str(calls),
+        )
 
     # WinUtil actions: temp cleanup, NTP, disk cleanup (runner/spawn giả)
     with tempfile.TemporaryDirectory() as td:
@@ -599,12 +657,16 @@ def main():
         except ValueError:
             pass
     ok("restore_to_point chặn seq không hợp lệ", bad_ok)
-    if not mod._is_admin():
+    orig_is_admin = mod._is_admin
+    try:
+        mod._is_admin = lambda: False
         try:
             mod.restore_to_point(1)
             ok("restore_to_point(yêu cầu Admin)", False)
         except RuntimeError as exc:
             ok("restore_to_point yêu cầu Admin", "Admin" in str(exc), str(exc))
+    finally:
+        mod._is_admin = orig_is_admin
     del_calls = []
 
     def fake_remover(seq):
@@ -651,18 +713,28 @@ def main():
     except Exception:
         has_fn = False
     ok("srclient.dll export SRRemoveRestorePoint", has_fn)
-    if not mod._is_admin():
+    try:
+        mod._is_admin = lambda: False
         try:
             mod.delete_restore_point(1)
             ok("delete_restore_point(yêu cầu Admin)", False)
         except RuntimeError as exc:
-            ok("delete_restore_point yêu cầu Admin", "Admin" in str(exc), str(exc))
+            ok("delete_restore_point(yêu cầu Admin)", "Admin" in str(exc), str(exc))
+    finally:
+        mod._is_admin = orig_is_admin
 
-    # Checksum aria2c / ffmpeg
-    installed_paths = mod.get_toolbox_paths()
+    # Checksum aria2c / ffmpeg (không phụ thuộc file aria2c cài sẵn trên máy)
     ok(
-        "aria2c bản cài đặt khớp SHA-256",
-        mod.verify_aria2_file(installed_paths) is True,
+        "aria2c hash ghim hợp lệ + thiếu file → False",
+        bool(re.fullmatch(r"[0-9a-f]{64}", mod.ARIA2_SHA256))
+        and mod.verify_aria2_file(
+            {
+                "aria2c": os.path.join(
+                    tempfile.gettempdir(), "toolbox-definitely-missing-aria2c.exe"
+                )
+            }
+        )
+        is False,
     )
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
@@ -722,6 +794,101 @@ def main():
         fexe.write_bytes(b"tampered")
         ok("_ffmpeg_sha_ok phát hiện file bị sửa", mod._ffmpeg_sha_ok(paths_f) is False)
 
+        # FFmpeg zip đã xác minh nhưng thiếu entry ffmpeg.exe → fail-closed.
+        fdir_b = tmp / "ffmpeg_bad"
+        (fdir_b / "bin").mkdir(parents=True)
+        old_fexe = fdir_b / "bin" / "ffmpeg.exe"
+        old_fexe.write_bytes(b"old-ffmpeg")
+        paths_b = {"ffmpeg_dir": str(fdir_b), "ffmpeg_exe": str(old_fexe)}
+        zbuf = io.BytesIO()
+        with zipfile.ZipFile(zbuf, "w") as zf:
+            zf.writestr("ffmpeg-master/bin/ffprobe.exe", b"probe-only")
+        zbytes = zbuf.getvalue()
+        orig_ff = (
+            mod._ffmpeg_remote_etag,
+            mod._fetch_to_file,
+            mod.github_asset_digest,
+        )
+
+        class _FakeAdapter:
+            def _log_to_dl_console(self, text, tag="n"):
+                return None
+
+        def fake_ff_fetch(url, headers, dest, on_chunk=None, timeout=60):
+            Path(dest).write_bytes(zbytes)
+            return len(zbytes)
+
+        try:
+            mod._ffmpeg_remote_etag = lambda *a, **k: "etag-new"
+            mod._fetch_to_file = fake_ff_fetch
+            mod.github_asset_digest = lambda *a, **k: hashlib.sha256(zbytes).hexdigest()
+            ff_res = mod.download_ffmpeg_auto_redirect(_FakeAdapter(), paths_b)
+        finally:
+            (
+                mod._ffmpeg_remote_etag,
+                mod._fetch_to_file,
+                mod.github_asset_digest,
+            ) = orig_ff
+        ok(
+            "FFmpeg zip thiếu ffmpeg.exe → fail-closed, không ghi SHA giả",
+            ff_res is False
+            and old_fexe.read_bytes() == b"old-ffmpeg"
+            and not (fdir_b / "ffmpeg_sha256.txt").exists(),
+            str((ff_res, old_fexe.read_bytes()[:20])),
+        )
+
+        # ensure_deno verify lỗi → xoá file .zip tạm.
+        deno_exe = tmp / "deno.exe"
+
+        def fake_deno_fetch(url, headers, dest, on_chunk=None, timeout=60):
+            Path(dest).write_bytes(b"bad-deno-zip")
+
+        deno_st = mod.ensure_deno(
+            {"deno": str(deno_exe)},
+            fetch=fake_deno_fetch,
+            verify=lambda p: False,
+            version=lambda p: "",
+        )
+        ok(
+            "ensure_deno verify lỗi → xoá .zip tạm",
+            deno_st == "failed" and not Path(str(deno_exe) + ".zip").exists(),
+            deno_st,
+        )
+
+        reg_timeout = mod._reg_query_value(
+            r"HKCU\Software\ToolboxTest",
+            "X",
+            runner=lambda argv, timeout=60: (1, "Timeout 15s"),
+        )
+        ok(
+            "_reg_query_value timeout → exists None (không đoán là không tồn tại)",
+            reg_timeout.get("exists") is None,
+            str(reg_timeout),
+        )
+
+        page_app = {
+            "kind": "page",
+            "page": "https://www.videolan.org/vlc/download-windows.html",
+            "pattern": r'href="([^"]+)"',
+        }
+        host_blocked = False
+        try:
+            mod.resolve_app_url(
+                page_app, http_get=lambda u: '<a href="https://evil.example/x.exe">'
+            )
+        except mod.AppSourceError as exc:
+            host_blocked = "miền" in str(exc)
+        good_url = mod.resolve_app_url(
+            page_app,
+            http_get=lambda u: '<a href="//get.videolan.org/vlc/3.0/win64/vlc.exe">',
+        )
+        ok(
+            "resolve_app_url chặn host lạ sau scrape, cho phép subdomain chính thức",
+            host_blocked
+            and good_url == "https://get.videolan.org/vlc/3.0/win64/vlc.exe",
+            f"{host_blocked} {good_url}",
+        )
+
         yp = tmp / "yt-dlp.exe"
         yp.write_bytes(b"x")
         fetch_calls = []
@@ -752,6 +919,20 @@ def main():
             and "http" in ev_u[-1].get("error", ""),
             str(ev_u[-1]) if ev_u else "",
         )
+        rc_ps, out_ps, _err_ps = mod._run_cmd(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Write-Output 'Điểm khôi phục tiếng Việt'",
+            ],
+            timeout=30,
+        )
+        ok(
+            "_run_cmd PowerShell ép UTF-8 (tiếng Việt không thành '?')",
+            rc_ps == 0 and "Điểm khôi phục tiếng Việt" in (out_ps or ""),
+            repr((rc_ps, out_ps)),
+        )
 
     # ── 2. Bridge thường trú: nhiều request trên 1 tiến trình ─────────────
     print("\n[2] Persistent bridge protocol")
@@ -762,7 +943,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.3"
+            and v["data"]["version"] == "3.1.4"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -875,7 +1056,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.3" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.4" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.3** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.4** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.3)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.4)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.3-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.4-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.3)
+## Tính năng vận hành (v3.1.4)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -82,7 +82,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.3):**
+- **Giao diện & chuyển động (v3.1.4):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -114,10 +114,26 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     tách đúng `speed`/`eta` (không còn hiện `%` ở tốc độ); lỗi hết dung lượng tiếng Việt không
     retry; đủ WCAG AA cho accent/dim/danger (có test); `open_path` allowlist + báo lỗi khi
     `vnu_open_url`/`open_path` thất bại; `open_path_native` chỉ mở file media trong thư mục
-    Toolbox; restore_loaded reset khi lỗi; kéo-thả BOM/O(n²)/100 link/queue save 1 lần; giảm
+    Toolbox; restore_loaded reset khi lỗi (v3.1.4 sửa lại: giữ loaded + lưu error, không lặp);
+    kéo-thả BOM/O(n²)/100 link/queue save 1 lần; giảm
     chuyển động tắt cả toast/skeleton; ẩn tray kiểm tra `tray::is_ready`; id ổn định cho
     queue/history (không trỏ nhầm); settings throttle có flush; suspend yêu cầu đủ cây; dọn thêm
     code thừa backend, sửa docs (9 mục, 10px, token mới).
+  - **Audit v3.1.4 (vòng 3 — subagent):** sửa vòng lặp vô hạn tải Restore Point khi lỗi
+    (giữ `restore_loaded=true`, chỉ thử lại khi mở tab/bấm Tải lại); single-instance tìm đúng
+    cửa sổ process khác (kể cả đang ẩn tray) rồi focus; FFmpeg fail-closed khi zip thiếu
+    `ffmpeg.exe` + thay file atomic; undo tweak thật cho `windowsai` (service/feature/EndOfLife),
+    `widgets` báo rõ không thể hoàn tác; updater kiểm tra backup, rollback `/MIR`, giới hạn chờ
+    PID, retry khởi động 30s, dọn `%TEMP%\ToolboxUpdate`; bắt buộc chữ ký Authenticode `Valid`
+    cho installer/portable, chặn host lạ sau khi scrape; parser `TB|` dùng chung + test
+    FakePopen; toast `opaque` không click xuyên; panel phải cuộn được ở 980×620; PowerShell
+    xuất UTF-8 (tiếng Việt không thành `?`); rollback suspend khi lỗi giữa chừng; WCAG cho icon
+    toast/log `↩`, `btn_tiny` ≥24px; checkbox Restore Point disabled thật khi chờ xác nhận;
+    probe không kẹt khi bridge lỗi; mở thư mục tải trực tiếp không chặn khi bận; `free_disk_info`
+    đọc thư mục cài + cache lỗi; lọc placeholder `--:--`/`Unknown`/`---b/s`; check_update timeout
+    10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
+    có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
+    version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
   - **Tải file & phản hồi thông minh (v3.1.3):** chip **CLIPBOARD** gợi ý link (không tự ghi đè
     ô URL); kéo-thả file `.txt/.list/.urls` chứa danh sách link vào cửa sổ; tự thử lại tối đa 2
     lần (1.5s → 3s) khi lỗi tạm thời (mạng/5xx/429/timeout), dừng ngay với lỗi vĩnh viễn

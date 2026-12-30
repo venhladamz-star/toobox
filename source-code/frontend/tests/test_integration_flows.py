@@ -474,6 +474,14 @@ def test_app_install(mod):
             mod._bridge_app_download(
                 {"keys": ["evkey", "exeapp", "msiapp"]}, events.append
             )
+            # Chữ ký không Valid → tuyệt đối không chạy installer/portable.
+            mod.authenticode_status = lambda p: "HashMismatch"
+            started_before = list(started)
+            popened_before = list(popened)
+            events_bad = []
+            mod._bridge_app_download(
+                {"keys": ["evkey", "exeapp", "msiapp"]}, events_bad.append
+            )
         finally:
             (
                 mod.APP_SOURCES,
@@ -484,6 +492,16 @@ def test_app_install(mod):
             ) = orig
             srv.shutdown()
             srv.server_close()
+        done_bad = events_bad[-1]
+        ok(
+            "app_download chặn installer/portable khi chữ ký không Valid",
+            done_bad.get("event") == "done"
+            and done_bad.get("ok") is False
+            and done_bad.get("failed_count") == 3
+            and started == started_before
+            and popened == popened_before,
+            str(done_bad),
+        )
         done = events[-1]
         ok(
             "app_download done ok",
@@ -1230,9 +1248,17 @@ def test_download_options(mod):
         class FakePopen:
             def __init__(self, cmdline, *a, **kw):
                 captured["cmd"] = cmdline
-                self.stdout = []
+                self.stdout = iter(
+                    [
+                        "TB| 42.5%| 1.2MiB/s| 00:10",
+                        "TOOLBOX_FILE: C:\\out\\video.mp4",
+                    ]
+                )
 
             def wait(self, timeout=None):
+                return 0
+
+            def poll(self):
                 return 0
 
         def fake_cookie(app, cmd):
@@ -1275,8 +1301,21 @@ def test_download_options(mod):
         cmd = captured["cmd"] or []
         ok(
             "download_start stream done ok",
-            events[-1].get("event") == "done" and events[-1].get("ok") is True,
+            events[-1].get("event") == "done"
+            and events[-1].get("ok") is True
+            and events[-1].get("file") == r"C:\out\video.mp4",
             str(events[-1]),
+        )
+        prog = [e for e in events if e.get("event") == "progress"]
+        ok(
+            "download_start parse TB| pct/speed/eta + file",
+            any(
+                e.get("pct") == 42.5
+                and e.get("speed") == "1.2MiB/s"
+                and e.get("eta") == "00:10"
+                for e in prog
+            ),
+            str(prog[:3]),
         )
         ok(
             "playlist bỏ --no-playlist + template có playlist_index",

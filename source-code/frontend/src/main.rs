@@ -3,6 +3,7 @@
 // Frontend chính (Rust/iced); backend Python (toolbox_backend.py --bridge) thường trú.
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -121,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.3";
+const APP_VERSION: &str = "3.1.4";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -181,12 +182,13 @@ const AUDIO_LABELS: [&str; 5] = [
     "FLAC",
     "WAV",
 ];
+// Khớp đúng hợp đồng DL_AUDIO_FORMATS bên backend (dấu — em dash).
 const AUDIO_VALUES: [&str; 5] = [
     "MP3 - 320 kbps (Tốt nhất)",
-    "Nhạc gốc (Opus/M4A - không chuyển mã)",
+    "Nhạc gốc (Opus/M4A — không chuyển mã)",
     "MP3 - 192 kbps (Khuyên dùng)",
-    "FLAC (từ nguồn lossy - không tốt hơn gốc)",
-    "WAV (từ nguồn lossy - file rất nặng)",
+    "FLAC (từ nguồn lossy — không tốt hơn gốc)",
+    "WAV (từ nguồn lossy — file rất nặng)",
 ];
 const VIDEO_LABELS: [&str; 6] = [
     "Tự động · Cao nhất",
@@ -198,8 +200,8 @@ const VIDEO_LABELS: [&str; 6] = [
 ];
 const VIDEO_VALUES: [&str; 6] = [
     "Tự động (Cao nhất)",
-    "4K (Ultra HD - cần VLC)",
-    "2K (Quad HD - cần VLC)",
+    "4K (Ultra HD — cần VLC)",
+    "2K (Quad HD — cần VLC)",
     "1080p (Full HD)",
     "720p (HD)",
     "480p (SD)",
@@ -241,6 +243,8 @@ const MOTION_SLOW_MS: u64 = 260;
 const TOAST_LIFE_MS: u64 = 5200;
 const PALETTE_ROWS: usize = 8;
 const MAX_DOWNLOAD_RETRIES: u8 = 2;
+// 5 ghi chú + 4 thuật ngữ trong card Ghi chú & thuật ngữ (tab Tải Nhạc/Video).
+const DL_NOTES_COUNT: usize = 9;
 
 // 23 tweak gom vào 1 nút "Tối ưu an toàn" (id backend, tên hiển thị ghi chú)
 const TWEAKS: [(&str, &str); 23] = [
@@ -690,8 +694,9 @@ impl App {
     fn boot() -> (App, Task<Message>) {
         let mut app = App::default();
         let st = load_settings_value();
-        app.dark_theme = load_theme_pref();
+        app.dark_theme = load_theme_pref(&st);
         DARK_MODE.store(app.dark_theme, Ordering::Relaxed);
+        app.restore_point = st["restore_point"].as_bool().unwrap_or(true);
         app.mode = if st["mode"].as_u64() == Some(1) { 1 } else { 0 };
         app.audio_format = (st["audio_format"].as_u64().unwrap_or(0) as usize)
             .min(AUDIO_LABELS.len() - 1);
@@ -758,6 +763,7 @@ impl App {
             "notifications": self.notifications,
             "sidebar_collapsed": self.sidebar_collapsed,
             "reduce_motion": self.reduce_motion,
+            "restore_point": self.restore_point,
             "window": {
                 "w": self.win_size.0,
                 "h": self.win_size.1,
@@ -766,33 +772,7 @@ impl App {
             }
         });
         if let Ok(text) = serde_json::to_string_pretty(&v) {
-            let path = settings_path();
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &text).is_ok() {
-                // Ghi atomic: temp + MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH).
-                use std::os::windows::ffi::OsStrExt;
-                #[link(name = "kernel32")]
-                unsafe extern "system" {
-                    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-                }
-                let wide = |p: &std::path::Path| -> Vec<u16> {
-                    p.as_os_str()
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect()
-                };
-                let src_w = wide(&tmp);
-                let dst_w = wide(&path);
-                let ok = unsafe {
-                    MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0x1 | 0x8) != 0
-                };
-                if !ok {
-                    let _ = std::fs::write(&path, &text);
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = std::fs::write(&path, text);
-            }
+            let _ = write_text_atomic(&settings_path(), &text);
         }
     }
 
@@ -811,7 +791,7 @@ impl App {
     fn save_queue(&self) {
         let arr: Vec<Value> = self.download_queue.iter().map(|j| j.to_json()).collect();
         if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
-            let _ = std::fs::write(queue_path(), text);
+            let _ = write_text_atomic(&queue_path(), &text);
         }
     }
 
@@ -929,7 +909,7 @@ impl App {
     }
 
     fn add_history(&mut self, status: &str, job: &DlJob, file: Option<String>) {
-        let (h, mi, _) = time_hm();
+        let (h, mi) = time_hm();
         self.download_history.insert(
             0,
             HistoryItem {
@@ -958,7 +938,7 @@ impl App {
             })
             .collect();
         if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
-            let _ = std::fs::write(history_path(), text);
+            let _ = write_text_atomic(&history_path(), &text);
         }
     }
 
@@ -1345,12 +1325,14 @@ impl App {
                 } else {
                     let speed = v["speed"].as_str().unwrap_or("").trim();
                     let eta = v["eta"].as_str().unwrap_or("").trim();
-                    if !speed.is_empty() || !eta.is_empty() {
+                    let speed_ok = !is_placeholder_progress_meta(speed);
+                    let eta_ok = !is_placeholder_progress_meta(eta);
+                    if speed_ok || eta_ok {
                         let mut parts = Vec::new();
-                        if !speed.is_empty() {
+                        if speed_ok {
                             parts.push(speed.to_string());
                         }
-                        if !eta.is_empty() {
+                        if eta_ok {
                             parts.push(format!("còn {eta}"));
                         }
                         self.detail = parts.join(" · ");
@@ -1557,10 +1539,18 @@ impl App {
         if v["ok"].as_bool() == Some(false) {
             let err = v["error"].as_str().unwrap_or(raw).to_string();
             if pending == Some("restore_points") {
-                self.restore_loaded = false;
+                // Giữ restore_loaded=true để on_tick KHÔNG tự gọi lại vô hạn khi lỗi
+                // (vd thiếu quyền Admin); người dùng bấm Tải lại hoặc mở lại tab để thử.
+                self.restore_loaded = true;
+                self.restore_points.clear();
+                self.restore_selected = None;
                 self.restore_error = err;
+                self.detail = "Không tải được điểm khôi phục.".into();
                 self.push_log(format!("⚠ {}", self.restore_error.clone()));
                 return;
+            }
+            if pending == Some("probe") {
+                self.probe_inflight_url = None;
             }
             self.push_log(format!("❌ {err}"));
             if pending == Some("ping") {
@@ -1766,7 +1756,8 @@ impl App {
                 if let Some(err) = data["error"].as_str() {
                     let err = err.trim().to_string();
                     if !err.is_empty() {
-                        self.restore_loaded = false;
+                        // loaded=true + restore_error: không auto-retry loop; mở tab/Tải lại để thử.
+                        self.restore_loaded = true;
                         self.restore_error = err.clone();
                         self.restore_points.clear();
                         self.restore_selected = None;
@@ -1886,8 +1877,6 @@ impl App {
         for line in incoming {
             if line == "__DONE__" {
                 worker_done = true;
-            } else if line.starts_with("{\"__bridge_end__\"") {
-                worker_done = true;
             } else if line.starts_with("{\"__bridge_fail__\"") {
                 if self.cancelling_download && self.pending == Some("download_start") {
                     worker_done = true;
@@ -1909,22 +1898,15 @@ impl App {
                 worker_done = true;
             } else if line.starts_with('{') {
                 self.handle_json(&line);
-            } else if let Some(rest) = line.strip_prefix("TB|") {
-                let pct = rest
-                    .split('|')
-                    .next()
-                    .unwrap_or("0")
-                    .trim()
-                    .trim_end_matches('%')
-                    .parse::<f32>()
-                    .unwrap_or(0.0);
-                self.progress = pct.clamp(0.0, 100.0);
             } else {
                 self.push_log(line);
             }
         }
         if worker_done {
             let finished = self.pending;
+            if finished == Some("probe") {
+                self.probe_inflight_url = None;
+            }
             if finished == Some("ping") {
                 self.boot_ready = true;
             }
@@ -1967,8 +1949,9 @@ impl App {
                     self.restore_loaded = true;
                     chained = true;
                 }
-            } else if self.tab == 3 && !self.restore_loaded {
+            } else if self.tab == 3 && !self.restore_loaded && self.restore_error.is_empty() {
                 // Nếu lúc mở tab đang bận (không tải được danh sách) → tự tải lại khi rảnh.
+                // Có restore_error thì KHÔNG tự gọi lại (tránh vòng lặp vô hạn khi thiếu quyền).
                 if self.start_backend("restore_points", json!({})) {
                     self.restore_loaded = true;
                     chained = true;
@@ -2055,11 +2038,13 @@ impl App {
             Subscription::none()
         };
         // Chỉ tick khi skeleton/toast/focus palette đang chờ (tự tắt khi rảnh → 0 CPU).
-        let motion_tick = if !state.boot_ready
+        // Giảm chuyển động: skeleton tĩnh, không cần tick 33ms; toast chỉ cần nhịp 250ms để hết hạn.
+        let motion_needed = (!state.boot_ready && !reduce_motion())
             || !state.toasts.is_empty()
-            || state.palette_focus_due.is_some()
-        {
-            iced::time::every(Duration::from_millis(33)).map(|_| Message::MotionTick)
+            || state.palette_focus_due.is_some();
+        let motion_tick = if motion_needed {
+            let ms = if reduce_motion() { 250 } else { 33 };
+            iced::time::every(Duration::from_millis(ms)).map(|_| Message::MotionTick)
         } else {
             Subscription::none()
         };
@@ -2090,9 +2075,13 @@ impl App {
                 if self.tab == 2 && !self.busy && !self.win_known {
                     self.start_backend("windows_status", json!({}));
                 }
-                if self.tab == 3 && !self.busy && !self.restore_loaded {
+                if self.tab == 3
+                    && !self.busy
+                    && (!self.restore_loaded || !self.restore_error.is_empty())
+                {
                     if self.start_backend("restore_points", json!({})) {
                         self.restore_loaded = true;
+                        self.restore_error.clear();
                         self.detail = "Đang tải điểm khôi phục…".into();
                     }
                 }
@@ -2356,7 +2345,15 @@ impl App {
             }
             Message::Noop => {}
             Message::OpenDownloads => {
-                self.start_backend("open_path", json!({"path": "downloads"}));
+                // Mở trực tiếp bằng ShellExecute: không bị chặn khi backend đang bận.
+                if !open_downloads_folder_native() {
+                    self.push_log("❌ Không mở được thư mục tải.");
+                    self.toast(
+                        ToastKind::Error,
+                        "Thư mục tải",
+                        "Không mở được thư mục Toolbox Downloads.",
+                    );
+                }
             }
             Message::ToggleApp(i) => {
                 if let Some(v) = self.apps.get_mut(i) {
@@ -2413,7 +2410,10 @@ impl App {
                     self.push_log(format!("▶ Tải {name} từ Microsoft CDN về Desktop…"));
                 }
             }
-            Message::ToggleRestorePoint => self.restore_point = !self.restore_point,
+            Message::ToggleRestorePoint => {
+                self.restore_point = !self.restore_point;
+                self.save_settings();
+            }
             Message::ApplyTweaks => {
                 if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
@@ -2455,6 +2455,7 @@ impl App {
             Message::RefreshRestorePoints => {
                 if self.start_backend("restore_points", json!({})) {
                     self.restore_loaded = true;
+                    self.restore_error.clear();
                     self.detail = "Đang tải điểm khôi phục…".into();
                     self.push_log("▶ Đang tải danh sách điểm khôi phục…");
                 }
@@ -3293,7 +3294,13 @@ impl App {
             let muted = mix(pal().bg_bottom, pal().muted, tt);
             let border_col = with_alpha(kc, 0.55 * tt);
             let icon_bg = with_alpha(kc, tt);
-            let icon_fg = mix(pal().bg_bottom, Color::WHITE, tt);
+            // Nền badge là màu trạng thái (sáng ở dark theme) → chữ tối; light theme → trắng.
+            let icon_fg_full = if DARK_MODE.load(Ordering::Relaxed) {
+                pal().bg_bottom
+            } else {
+                Color::WHITE
+            };
+            let icon_fg = mix(pal().bg_bottom, icon_fg_full, tt);
             let action_btn: Element<'_, Message> = match t.action.as_ref() {
                 Some((label, _)) => btn_small_secondary(*label, Message::ToastAction(t.id)),
                 None => space::horizontal().width(0).into(),
@@ -3346,7 +3353,9 @@ impl App {
                 },
                 ..Default::default()
             });
-            let slide = container(card_el).padding(Padding {
+            // opaque: click vào thân toast không xuyên xuống widget bên dưới;
+            // phần trong suốt ngoài card vẫn xuyên như bình thường.
+            let slide = container(opaque(card_el)).padding(Padding {
                 right: (1.0 - enter) * 46.0,
                 ..Padding::ZERO
             });
@@ -3603,7 +3612,7 @@ impl App {
                     .into(),
                 );
             }
-            let qh = (qlen as f32 * 24.0).clamp(24.0, 120.0);
+            let qh = (qlen as f32 * 28.0).clamp(28.0, 140.0);
             column![
                 row![
                     label_colored(&format!("HÀNG ĐỢI · {qlen} ĐANG CHỜ"), pal().primary),
@@ -3665,7 +3674,7 @@ impl App {
                         .into(),
                 );
             }
-            let hh = (items.len() as f32 * 24.0).clamp(28.0, 120.0);
+            let hh = (items.len() as f32 * 28.0).clamp(28.0, 140.0);
             column![
                 row![
                     label_colored("LỊCH SỬ TẢI", pal().primary),
@@ -3758,44 +3767,50 @@ impl App {
             text("Chưa có hoạt động.").size(12).color(pal().dim).into()
         } else {
             scrollable(column(log_items).spacing(7).width(Length::Fill))
-                .height(Length::Fill)
+                .height(Length::Fixed(160.0))
                 .into()
         };
 
+        // Cuộn toàn bộ panel phải: ở cửa sổ tối thiểu 980×620 (có queue +
+        // history + lỗi/retry) mọi khối vẫn truy cập được, không bị cắt/chen mất.
         container(
-            column![
-                row![
-                    label_colored("TRẠNG THÁI", pal().primary),
-                    space::horizontal(),
-                    row(action_btns).spacing(6).align_y(iced::Center),
+            scrollable(
+                column![
+                    row![
+                        label_colored("TRẠNG THÁI", pal().primary),
+                        space::horizontal(),
+                        row(action_btns).spacing(6).align_y(iced::Center),
+                    ]
+                    .align_y(iced::Center),
+                    row![
+                        text(status).size(17).color(status_color).font(bold()),
+                        space::horizontal(),
+                        text(pct).size(24).color(pal().primary).font(bold()),
+                    ]
+                    .align_y(iced::Center),
+                    progress_bar(0.0..=100.0, self.progress)
+                        .girth(7)
+                        .style(progress_style),
+                    active_el,
+                    text(detail).size(12).color(pal().muted),
+                    retry_el,
+                    error_el,
+                    text(disk_label)
+                        .size(11)
+                        .color(if disk_low { pal().warn } else { pal().dim }),
+                    queue_el,
+                    history_el,
+                    container(space::horizontal())
+                        .width(Length::Fill)
+                        .height(Length::Fixed(1.0))
+                        .style(divider_style),
+                    label_colored("NHẬT KÝ", pal().primary),
+                    log_box,
                 ]
-                .align_y(iced::Center),
-                row![
-                    text(status).size(17).color(status_color).font(bold()),
-                    space::horizontal(),
-                    text(pct).size(24).color(pal().primary).font(bold()),
-                ]
-                .align_y(iced::Center),
-                progress_bar(0.0..=100.0, self.progress)
-                    .girth(7)
-                    .style(progress_style),
-                active_el,
-                text(detail).size(12).color(pal().muted),
-                retry_el,
-                error_el,
-                text(disk_label)
-                    .size(11)
-                    .color(if disk_low { pal().warn } else { pal().dim }),
-                queue_el,
-                history_el,
-                container(space::horizontal())
-                    .width(Length::Fill)
-                    .height(Length::Fixed(1.0))
-                    .style(divider_style),
-                label_colored("NHẬT KÝ", pal().primary),
-                container(log_box).height(Length::Fill),
-            ]
-            .spacing(11),
+                .spacing(11)
+                .width(Length::Fill),
+            )
+            .height(Length::Fill),
         )
         .width(Length::FillPortion(4))
         .height(Length::Fill)
@@ -4054,7 +4069,7 @@ impl App {
             column![
                 row![
                     btn_small_secondary("Ẩn ghi chú & thuật ngữ", Message::ToggleNotes),
-                    text("9 mục — bấm để thu gọn")
+                    text(format!("{} mục — bấm để thu gọn", DL_NOTES_COUNT))
                         .size(11)
                         .color(pal().dim),
                 ]
@@ -4066,7 +4081,10 @@ impl App {
             .into()
         } else {
             row![
-                btn_small_secondary("Ghi chú & thuật ngữ (9 mục)", Message::ToggleNotes),
+                btn_small_secondary(
+                    format!("Ghi chú & thuật ngữ ({} mục)", DL_NOTES_COUNT),
+                    Message::ToggleNotes,
+                ),
                 text("YouTube, FFmpeg, cookie, SponsorBlock, PO Token…")
                     .size(11)
                     .color(pal().dim),
@@ -4288,7 +4306,7 @@ impl App {
         let note_left: Vec<Element<'_, Message>> = TWEAKS[..half].iter().map(|(_id, name)| bullet(name)).collect();
         let note_right: Vec<Element<'_, Message>> = TWEAKS[half..].iter().map(|(_id, name)| bullet(name)).collect();
         let notes = column![
-            field_label("GỒM 23 MỤC"),
+            field_label(&format!("GỒM {} MỤC", TWEAKS.len())),
             row![
                 column(note_left).spacing(3).width(Length::FillPortion(1)),
                 column(note_right).spacing(3).width(Length::FillPortion(1)),
@@ -4308,7 +4326,10 @@ impl App {
                 },
             ]
             .align_y(iced::Center),
-            text("Một nút áp dụng 23 tinh chỉnh an toàn — registry được snapshot để hoàn tác. Một số mục chỉ có hiệu lực trên Windows 11.")
+            text(format!(
+                "Một nút áp dụng {} tinh chỉnh an toàn — registry được snapshot để hoàn tác. Một số mục chỉ có hiệu lực trên Windows 11.",
+                TWEAKS.len()
+            ))
                 .size(12)
                 .color(pal().muted)
                 .line_height(1.35),
@@ -4332,6 +4353,10 @@ impl App {
         .spacing(12));
 
         let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
+        let rp_locked = matches!(
+            self.confirm_action,
+            Some("restore_point") | Some("delete_restore_point")
+        );
         for p in &self.restore_points {
             let seq = p.seq;
             let selected = self.restore_selected == Some(seq);
@@ -4341,15 +4366,18 @@ impl App {
                 p.description.trim()
             };
             let label_text = format!("#{} · {} · {}", p.seq, desc, p.time);
-            rp_rows.push(
-                checkbox(selected)
-                    .label(label_text)
-                    .on_toggle(move |_| Message::SelectRestorePoint(seq))
-                    .size(15)
-                    .text_size(12)
-                    .style(checkbox_style)
-                    .into(),
-            );
+            let cb = checkbox(selected)
+                .label(label_text)
+                .size(15)
+                .text_size(12)
+                .style(checkbox_style);
+            // Đang chờ xác nhận → bỏ on_toggle để checkbox hiển thị disabled thật sự.
+            rp_rows.push(if rp_locked {
+                cb.into()
+            } else {
+                cb.on_toggle(move |_| Message::SelectRestorePoint(seq))
+                    .into()
+            });
         }
         let rp_body: Element<'_, Message> = if !self.restore_error.is_empty() {
             text(self.restore_error.as_str())
@@ -4643,9 +4671,17 @@ fn bridge_fail_line(msg: &str) -> String {
     json!({ "__bridge_fail__": msg }).to_string()
 }
 
+fn kill_bridge_proc(proc: &mut Option<BridgeProc>) {
+    if let Some(mut bad) = proc.take() {
+        let _ = bad.child.kill();
+        let _ = bad.child.wait();
+    }
+}
+
 // Worker sở hữu MỘT tiến trình Python thường trú (`toolbox... --bridge`).
-// Gửi request tuần tự, đọc từng dòng stdout tới sentinel `{"__bridge_end__": true}`.
-// Nếu Python chết giữa chừng: báo lỗi cho UI và tự spawn lại ở request kế tiếp.
+// Gửi request tuần tự, đọc từng dòng stdout tới sentinel `{"__bridge_end__": true}`
+// (worker đổi thành "__DONE__" gửi UI). Nếu Python chết giữa chừng: báo lỗi
+// cho UI và tự spawn lại ở request kế tiếp.
 fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
     let mut proc = spawn_bridge_proc().ok();
     while let Ok(req) = cmd_rx.recv() {
@@ -4678,10 +4714,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
                 sent = true;
                 break;
             }
-            if let Some(mut bad) = proc.take() {
-                let _ = bad.child.kill();
-                let _ = bad.child.wait();
-            }
+            kill_bridge_proc(&mut proc);
         }
         if !sent {
             let msg =
@@ -4710,10 +4743,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
                         break;
                     }
                     if line_tx.send(trimmed.to_string()).is_err() {
-                        if let Some(mut bad) = proc.take() {
-                            let _ = bad.child.kill();
-                            let _ = bad.child.wait();
-                        }
+                        kill_bridge_proc(&mut proc);
                         return;
                     }
                 }
@@ -4724,19 +4754,13 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
             }
         }
         if !done {
-            if let Some(mut bad) = proc.take() {
-                let _ = bad.child.kill();
-                let _ = bad.child.wait();
-            }
+            kill_bridge_proc(&mut proc);
             let _ = line_tx.send(bridge_fail_line(
                 failure.as_deref().unwrap_or("Bridge Python dừng bất ngờ"),
             ));
         }
     }
-    if let Some(mut p) = proc.take() {
-        let _ = p.child.kill();
-        let _ = p.child.wait();
-    }
+    kill_bridge_proc(&mut proc);
 }
 
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
@@ -4748,8 +4772,7 @@ static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 const MIN_WIN_W: i32 = 980;
 const MIN_WIN_H: i32 = 620;
 
-fn load_theme_pref() -> bool {
-    let st = load_settings_value();
+fn load_theme_pref(st: &Value) -> bool {
     if let Some(dark) = st["dark"].as_bool() {
         return dark;
     }
@@ -4882,7 +4905,7 @@ fn fold_vi(s: &str) -> String {
 fn palette_filter(query: &str) -> Vec<&'static PaletteCmd> {
     let q = fold_vi(query);
     let terms: Vec<&str> = q.split_whitespace().collect();
-    PALETTE_CMDS
+    let mut out: Vec<&'static PaletteCmd> = PALETTE_CMDS
         .iter()
         .filter(|c| {
             if terms.is_empty() {
@@ -4892,7 +4915,18 @@ fn palette_filter(query: &str) -> Vec<&'static PaletteCmd> {
             terms.iter().all(|t| hay.contains(t))
         })
         .take(PALETTE_ROWS)
-        .collect()
+        .collect();
+    // Query rỗng chỉ lấy PALETTE_ROWS lệnh đầu (15 lệnh → close bị cắt);
+    // luôn giữ lệnh "Đóng bảng lệnh" ở cuối để Esc/click đóng được từ palette.
+    if terms.is_empty() && !out.iter().any(|c| c.id == "close") {
+        if let Some(close) = PALETTE_CMDS.iter().find(|c| c.id == "close") {
+            if out.len() >= PALETTE_ROWS {
+                out.pop();
+            }
+            out.push(close);
+        }
+    }
+    out
 }
 
 fn ease_out_cubic(t: f32) -> f32 {
@@ -4987,48 +5021,66 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
             tree
         };
         let total = order.len();
-        let mut ok_count = 0usize;
+        if total == 0 {
+            return false;
+        }
+        let mut suspended: Vec<u32> = Vec::new();
+        let mut all_ok = true;
         for pid in order {
             let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
             if h.is_null() {
-                continue;
+                all_ok = false;
+                break;
             }
             let status = if pause {
                 NtSuspendProcess(h)
             } else {
                 NtResumeProcess(h)
             };
-            if status == 0 {
-                ok_count += 1;
-            }
             CloseHandle(h);
+            if status != 0 {
+                all_ok = false;
+                break;
+            }
+            if pause {
+                suspended.push(pid);
+            }
         }
-        total > 0 && ok_count == total
+        // Fail giữa chừng khi tạm dừng → resume lại các process đã suspend,
+        // không để cây tiến trình bị treo dở.
+        if !all_ok && pause {
+            for pid in suspended {
+                let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
+                if !h.is_null() {
+                    NtResumeProcess(h);
+                    CloseHandle(h);
+                }
+            }
+        }
+        all_ok
     }
 }
 
-fn elevate_current_process() -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut std::ffi::c_void,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show_cmd: i32,
-        ) -> *mut std::ffi::c_void;
-    }
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
-    let file: Vec<u16> = exe
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        operation: *const u16,
+        file: *const u16,
+        parameters: *const u16,
+        directory: *const u16,
+        show_cmd: i32,
+    ) -> *mut std::ffi::c_void;
+}
+
+// Một chỗ khai báo ShellExecuteW dùng chung cho mở file/thư mục và nâng quyền.
+fn shell_execute_path(operation: &str, target: &Path) -> bool {
+    let file: Vec<u16> = target
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
-    let op: Vec<u16> = std::ffi::OsStr::new("runas")
+    let op: Vec<u16> = std::ffi::OsStr::new(operation)
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
@@ -5043,6 +5095,13 @@ fn elevate_current_process() -> bool {
         )
     };
     (ret as isize) > 32
+}
+
+fn elevate_current_process() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    shell_execute_path("runas", &exe)
 }
 
 #[repr(C)]
@@ -5131,6 +5190,32 @@ fn append_log_file(line: &str) {
     }
 }
 
+// Ghi atomic: file tạm cùng thư mục + MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH),
+// fallback ghi trực tiếp nếu rename thất bại. Dùng chung cho settings/queue/history.
+fn write_text_atomic(path: &Path, text: &str) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let wide = |p: &Path| -> Vec<u16> {
+            p.as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let src_w = wide(&tmp);
+        let dst_w = wide(path);
+        let ok = unsafe { MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0x1 | 0x8) != 0 };
+        if ok {
+            return true;
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+    std::fs::write(path, text).is_ok()
+}
+
 fn settings_path() -> PathBuf {
     app_source_dir().join("settings.json")
 }
@@ -5194,9 +5279,9 @@ fn load_history() -> Vec<HistoryItem> {
     out
 }
 
-fn time_hm() -> (u16, u16, u16) {
-    let (_, _, _, h, mi, s) = local_time_parts();
-    (h, mi, s)
+fn time_hm() -> (u16, u16) {
+    let (_, _, _, h, mi, _) = local_time_parts();
+    (h, mi)
 }
 
 // ── Single instance ─────────────────────────────────────────────────────
@@ -5221,7 +5306,8 @@ fn acquire_single_instance() -> bool {
     let exists = unsafe { GetLastError() } == 183;
     if exists {
         unsafe { CloseHandle(h) };
-        if let Some(hwnd) = find_main_window(false) {
+        // Instance 2 chưa có cửa sổ riêng: tìm cửa sổ của process KHÁC (kể cả đang ẩn tray).
+        if let Some(hwnd) = find_main_window(true) {
             unsafe {
                 ShowWindow(hwnd, 9);
                 SetForegroundWindow(hwnd);
@@ -5303,13 +5389,13 @@ unsafe extern "system" fn find_window_cb(hwnd: Hwnd, lparam: isize) -> i32 {
         if ctx.found.is_some() {
             return 1;
         }
-        // Tìm cửa sổ instance khác thì phải đang hiển thị; tìm cửa sổ của
-        // chính mình (kể cả đang ẩn xuống tray) thì không cần visible.
+        // skip_self=true (instance 2): tìm cửa sổ Toolbox của process KHÁC,
+        // kể cả đang ẩn xuống tray (IsWindowVisible=0 vẫn phải focus lại được).
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         let me = std::process::id();
         if ctx.skip_self {
-            if IsWindowVisible(hwnd) == 0 || pid == me || !window_area_ok(hwnd) {
+            if pid == me {
                 return 1;
             }
         } else if pid != me {
@@ -5369,18 +5455,6 @@ fn main_window_in_background() -> bool {
 
 // Mở file/thư mục trực tiếp bằng ShellExecute (không cần backend, không bị chặn khi đang bận).
 fn open_path_native(path: &str) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ShellExecuteW(
-            hwnd: *mut std::ffi::c_void,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show_cmd: i32,
-        ) -> *mut std::ffi::c_void;
-    }
     let target = path.trim();
     if target.is_empty() {
         return false;
@@ -5415,31 +5489,25 @@ fn open_path_native(path: &str) -> bool {
     } else if !p.is_dir() {
         return false;
     }
-    let file: Vec<u16> = std::ffi::OsStr::new(target)
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let op: Vec<u16> = std::ffi::OsStr::new("open")
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let ret = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            op.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            1,
-        )
-    };
-    (ret as isize) > 32
+    shell_execute_path("open", p)
 }
 
 fn open_downloads_folder_native() -> bool {
     let dir = app_source_dir().join("Toolbox Downloads");
     let _ = std::fs::create_dir_all(&dir);
     open_path_native(&dir.to_string_lossy())
+}
+
+// yt-dlp đôi khi trả placeholder khi chưa có số liệu (--:--, Unknown, ---b/s…).
+fn is_placeholder_progress_meta(s: &str) -> bool {
+    let t = s.trim().to_lowercase();
+    if t.is_empty() {
+        return true;
+    }
+    matches!(
+        t.as_str(),
+        "--:--" | "unknown" | "n/a" | "na" | "---b/s" | "--b/s" | "-" | "0:00"
+    ) || t.chars().all(|c| matches!(c, '-' | ':' | '/' | ' ' | '.'))
 }
 
 // Lỗi tải thân thiện: nói điều gì xảy ra + gợi ý xử lý, không chỉ ném mã lỗi.
@@ -5595,7 +5663,7 @@ const WINDOW_CHROME_W: i32 = 20;
 const WINDOW_CHROME_H: i32 = 48;
 
 fn clamp_window_geom(g: WinGeom, work: WinRect, min_w: i32, min_h: i32) -> WinGeom {
-    // iced size l? client area; vi?n + title bar chi?m th?m ~20x48 logical px.
+    // Kích thước iced là client area; viền + title bar chiếm thêm ~20x48 logical px.
     let work_w = (work.right - work.left).max(1);
     let work_h = (work.bottom - work.top).max(1);
     let max_w = (work_w - WINDOW_CHROME_W).max(min_w.min(work_w));
@@ -6097,22 +6165,25 @@ fn free_disk_info() -> (String, bool) {
             total_free: *mut u64,
         ) -> i32;
     }
-    let dir = app_source_dir().join("Toolbox Downloads");
+    // Đọc dung lượng ổ chứa source-code (luôn tồn tại) thay vì Toolbox Downloads
+    // (bản cài mới chưa có thư mục con → trước đây báo lỗi và không cache lỗi).
+    let dir = app_source_dir();
     let w: Vec<u16> = dir
-        .to_string_lossy()
-        .encode_utf16()
+        .as_os_str()
+        .encode_wide()
         .chain(std::iter::once(0))
         .collect();
     let mut avail: u64 = 0;
     let ok = unsafe {
         GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut())
     };
-    if ok == 0 {
-        return ("Ổ đĩa: không đọc được dung lượng trống".to_string(), false);
-    }
-    let gb = avail as f64 / (1024.0 * 1024.0 * 1024.0);
-    let label = format!("Ổ đĩa trống: {gb:.1} GB");
-    let low = gb < 1.0;
+    let (label, low) = if ok == 0 {
+        ("Ổ đĩa: không đọc được dung lượng trống".to_string(), false)
+    } else {
+        let gb = avail as f64 / (1024.0 * 1024.0 * 1024.0);
+        (format!("Ổ đĩa trống: {gb:.1} GB"), gb < 1.0)
+    };
+    // Cache cả lỗi để không gọi WinAPI liên tục mỗi lần redraw.
     if let Ok(mut g) = CACHE.lock() {
         *g = (Instant::now(), label.clone(), low);
     }
@@ -6155,8 +6226,8 @@ fn label_colored(s: &str, color: Color) -> Element<'static, Message> {
     text(s.to_string()).size(11).color(color).font(bold()).into()
 }
 
-fn field_label(s: &'static str) -> Element<'static, Message> {
-    text(s).size(11).color(pal().muted).font(bold()).into()
+fn field_label(s: &str) -> Element<'static, Message> {
+    text(s.to_string()).size(11).color(pal().muted).font(bold()).into()
 }
 
 fn tip_line(s: &str) -> Element<'static, Message> {
@@ -6314,7 +6385,8 @@ fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
             .font(bold()),
     )
     .on_press(on_press)
-    .padding([1, 5])
+    // Vùng bấm ≥24×24px (WCAG 2.5.8): 11px text + padding dọc 6px mỗi bên.
+    .padding([6, 8])
     .style(secondary_button_style)
     .animation(btn_motion())
     .into()
@@ -6532,7 +6604,12 @@ fn log_color(line: &str) -> Color {
     } else if line.starts_with("Đang") {
         pal().cyan
     } else if line.starts_with('↩') {
-        pal().violet
+        // Dark theme: violet gốc chỉ ~3.5:1 trên card → dùng accent (≥4.5:1).
+        if DARK_MODE.load(Ordering::Relaxed) {
+            pal().accent
+        } else {
+            pal().violet
+        }
     } else if line.starts_with('•') {
         pal().text
     } else {
@@ -7085,6 +7162,22 @@ mod tests {
                 assert!(c >= 4.5, "{name} contrast {c:.2}");
             }
         }
+        // Icon toast: nền màu trạng thái + chữ trắng (light) / chữ tối (dark).
+        for (name, fg, bg) in [
+            ("toast icon light success", Color::WHITE, LIGHT.success),
+            ("toast icon light warn", Color::WHITE, LIGHT.warn),
+            ("toast icon light danger", Color::WHITE, LIGHT.danger),
+            ("toast icon light accent", Color::WHITE, LIGHT.accent),
+            ("toast icon dark success", DARK.bg_bottom, DARK.success),
+            ("toast icon dark warn", DARK.bg_bottom, DARK.warn),
+            ("toast icon dark danger", DARK.bg_bottom, DARK.danger),
+            ("toast icon dark accent", DARK.bg_bottom, DARK.accent),
+            ("undo log dark accent/card", DARK.accent, DARK.card),
+            ("undo log light violet/card", LIGHT.violet, LIGHT.card),
+        ] {
+            let c = contrast(fg, bg);
+            assert!(c >= 4.5, "{name} contrast {c:.2}");
+        }
     }
 
     #[test]
@@ -7098,6 +7191,7 @@ mod tests {
         // Rỗng → tối đa PALETTE_ROWS lệnh; luôn có lệnh đóng bảng.
         let all = palette_filter("");
         assert_eq!(all.len(), PALETTE_ROWS);
+        assert!(all.iter().any(|c| c.id == "close"), "phải có lệnh đóng bảng");
         assert!(palette_filter("zzz_khong_co_lenh").is_empty());
         // Không trùng id lệnh.
         let mut ids: Vec<&str> = PALETTE_CMDS.iter().map(|c| c.id).collect();
@@ -7143,6 +7237,13 @@ mod tests {
         assert!(is_transient_download_error("HTTP Error 503: Service Unavailable"));
         assert!(is_transient_download_error("HTTP Error 429: Too Many Requests"));
         assert!(is_transient_download_error("yt-dlp mã thoát 1"));
+        // Placeholder yt-dlp không được hiển thị thành "còn Unknown / --:--".
+        for p in ["", "Unknown", "--:--", "---b/s", "N/A", "---", "  --:--  "] {
+            assert!(is_placeholder_progress_meta(p), "placeholder {p:?}");
+        }
+        for real in ["1.2MiB/s", "00:10", "04:25"] {
+            assert!(!is_placeholder_progress_meta(real), "real {real:?}");
+        }
     }
 
     #[test]
