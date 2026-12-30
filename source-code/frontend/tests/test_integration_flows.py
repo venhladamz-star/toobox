@@ -1463,6 +1463,35 @@ def test_wrappers(mod):
             rd2.get("ok") is False and "Admin" in rd2.get("error", ""),
             str(rd2),
         )
+        orig_check_update = mod.check_update
+        try:
+            mod.check_update = lambda *a, **k: {
+                "current": mod.APP_VERSION,
+                "latest": "9.9.9",
+                "available": True,
+                "url": "http://x/Toolbox.exe",
+                "sha256": "ab" * 32,
+                "notes": "ghi chú bản mới",
+            }
+            ru = mod.bridge_handle({"cmd": "check_update_info"})
+            ok(
+                "bridge check_update_info trả info + notes",
+                ru.get("info", {}).get("latest") == "9.9.9"
+                and ru["info"]["available"] is True
+                and ru["info"]["notes"] == "ghi chú bản mới",
+                str(ru),
+            )
+            mod.check_update = lambda *a, **k: (_ for _ in ()).throw(
+                RuntimeError("mất mạng")
+            )
+            ru2 = mod.bridge_handle({"cmd": "check_update_info"})
+            ok(
+                "bridge check_update_info báo lỗi mềm",
+                "info" not in ru2 and "mất mạng" in ru2.get("error", ""),
+                str(ru2),
+            )
+        finally:
+            mod.check_update = orig_check_update
     finally:
         mod.list_restore_points, mod.restore_to_point, mod.delete_restore_point = (
             orig_list_rp,

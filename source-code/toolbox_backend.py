@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 
 
 class DummyStream(io.StringIO):
@@ -4652,6 +4652,11 @@ def bridge_handle(req):
             return {"ok": True, "message": msg}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+    if cmd == "check_update_info":
+        try:
+            return {"info": check_update()}
+        except Exception as exc:
+            return {"error": str(exc)}
     if cmd == "vnu_open_url":
         url = str(a.get("url") or "https://dangkyhoc.vnu.edu.vn/dang-nhap").strip()
         try:

@@ -4,12 +4,12 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::LazyLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -44,6 +44,8 @@ struct Palette {
     success: Color,
     warn: Color,
     danger: Color,
+    danger_bg: Color,
+    on_primary: Color,
     hover_blue: Color,
     hover_neutral: Color,
     warn_bg: Color,
@@ -70,6 +72,8 @@ static LIGHT: Palette = Palette {
     success: Color::from_rgb(0.016, 0.471, 0.341),
     warn: Color::from_rgb(0.706, 0.325, 0.035),
     danger: Color::from_rgb(0.863, 0.149, 0.149),
+    danger_bg: Color::from_rgb(0.863, 0.149, 0.149),
+    on_primary: Color::from_rgb(1.0, 1.0, 1.0),
     hover_blue: Color::from_rgb(0.937, 0.965, 1.0),
     hover_neutral: Color::from_rgb(0.945, 0.961, 0.976),
     warn_bg: Color::from_rgb(1.0, 0.976, 0.925),
@@ -90,12 +94,14 @@ static DARK: Palette = Palette {
     dim: Color::from_rgb(0.580, 0.639, 0.722),
     primary: Color::from_rgb(0.576, 0.773, 0.992),
     accent: Color::from_rgb(0.376, 0.647, 0.980),
-    violet: Color::from_rgb(0.545, 0.361, 0.965),
+    violet: Color::from_rgb(0.490, 0.300, 0.900),
     violet_deep: Color::from_rgb(0.427, 0.157, 0.851),
     cyan: Color::from_rgb(0.133, 0.827, 0.933),
     success: Color::from_rgb(0.290, 0.871, 0.502),
     warn: Color::from_rgb(0.984, 0.749, 0.141),
     danger: Color::from_rgb(0.973, 0.443, 0.443),
+    danger_bg: Color::from_rgb(0.720, 0.160, 0.160),
+    on_primary: Color::from_rgb(0.043, 0.055, 0.094),
     hover_blue: Color::from_rgb(0.118, 0.153, 0.216),
     hover_neutral: Color::from_rgb(0.098, 0.125, 0.184),
     warn_bg: Color::from_rgb(0.180, 0.141, 0.078),
@@ -108,7 +114,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.6.0";
+const APP_VERSION: &str = "2.7.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -258,7 +264,16 @@ enum Message {
     HideToTray,
     ToggleTheme,
     CheckUpdate,
+    InstallUpdate,
+    DismissUpdateNotes,
+    AutoUpdateTick,
+    ToggleSettingsPanel,
+    ToggleTrayClose,
+    ToggleNotifications,
+    RetryHistory(usize),
+    ClearHistory,
     WindowEvent(iced::window::Event),
+    WindowWatch,
     Noop,
     PasteUrl,
     ClipboardUrl(Option<String>),
@@ -370,6 +385,7 @@ struct HistoryItem {
     url: String,
     status: String,
     time: String,
+    job: Option<DlJob>,
 }
 
 struct App {
@@ -404,10 +420,17 @@ struct App {
     download_queue: VecDeque<DlJob>,
     download_paused: bool,
     cancelling_download: bool,
-    current_job_label: String,
-    current_job_url: String,
+    current_job: Option<DlJob>,
+    current_job_started: Option<SystemTime>,
     download_history: Vec<HistoryItem>,
     pending_update_script: Option<String>,
+    update_latest: Option<String>,
+    update_notes: String,
+    show_update_notes: bool,
+    check_update_manual: bool,
+    show_settings: bool,
+    tray_close: bool,
+    notifications: bool,
     dark_theme: bool,
     win_size: (f32, f32),
     win_pos: Option<(f32, f32)>,
@@ -468,10 +491,17 @@ impl Default for App {
             download_queue: VecDeque::new(),
             download_paused: false,
             cancelling_download: false,
-            current_job_label: String::new(),
-            current_job_url: String::new(),
+            current_job: None,
+            current_job_started: None,
             download_history: Vec::new(),
             pending_update_script: None,
+            update_latest: None,
+            update_notes: String::new(),
+            show_update_notes: false,
+            check_update_manual: false,
+            show_settings: false,
+            tray_close: false,
+            notifications: true,
             dark_theme: false,
             win_size: (1160.0, 675.0),
             win_pos: None,
@@ -520,6 +550,8 @@ impl App {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("vi.*,en.*")
             .to_string();
+        app.tray_close = st["tray_close"].as_bool().unwrap_or(false);
+        app.notifications = st["notifications"].as_bool().unwrap_or(true);
         app.download_queue = load_queue();
         app.download_history = load_history();
         let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
@@ -552,6 +584,8 @@ impl App {
             "dl_subs": self.dl_subs,
             "dl_pot": self.dl_pot,
             "sub_langs": self.sub_langs,
+            "tray_close": self.tray_close,
+            "notifications": self.notifications,
             "window": {
                 "w": self.win_size.0,
                 "h": self.win_size.1,
@@ -582,27 +616,61 @@ impl App {
         }
     }
 
-    fn add_history(&mut self, status: &str, label: &str, url: &str) {
+    fn notify(&self, title: &str, body: &str) {
+        if self.notifications {
+            tray::notify(title, body);
+        }
+    }
+
+    fn add_history(&mut self, status: &str, job: &DlJob) {
         let (h, mi, _) = time_hm();
         self.download_history.insert(
             0,
             HistoryItem {
-                label: label.to_string(),
-                url: url.to_string(),
+                label: job.label.clone(),
+                url: job.url.clone(),
                 status: status.to_string(),
                 time: format!("{h:02}:{mi:02}"),
+                job: Some(job.clone()),
             },
         );
         self.download_history.truncate(30);
+        self.save_history();
+    }
+
+    fn save_history(&self) {
         let arr: Vec<Value> = self
             .download_history
             .iter()
             .map(|it| {
-                json!({"label": it.label, "url": it.url, "status": it.status, "time": it.time})
+                json!({
+                    "label": it.label, "url": it.url, "status": it.status,
+                    "time": it.time, "job": it.job.as_ref().map(|j| j.to_json())
+                })
             })
             .collect();
         if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
             let _ = std::fs::write(history_path(), text);
+        }
+    }
+
+    fn start_update_check(&mut self, manual: bool) -> bool {
+        if self.busy {
+            return false;
+        }
+        if !manual && self.update_latest.is_some() {
+            return false;
+        }
+        if self.start_backend("check_update_info", json!({})) {
+            self.check_update_manual = manual;
+            if manual {
+                self.progress = 0.0;
+                self.detail = "Đang kiểm tra cập nhật…".into();
+                self.push_log("▶ Kiểm tra cập nhật…");
+            }
+            true
+        } else {
+            false
         }
     }
 
@@ -719,8 +787,8 @@ impl App {
             self.probe_due = None;
             self.download_paused = false;
             self.cancelling_download = false;
-            self.current_job_label = job.label.clone();
-            self.current_job_url = job.url.clone();
+            self.current_job = Some(job.clone());
+            self.current_job_started = Some(SystemTime::now());
             self.progress = 0.0;
             self.detail = "Đang chuẩn bị tải…".into();
             self.push_log(format!("▶ Bắt đầu tải: {} · {}", job.url, job.label));
@@ -826,6 +894,9 @@ impl App {
                         let err = v["error"].as_str().unwrap_or("thất bại");
                         self.push_log(format!("❌ Cập nhật thất bại: {err}"));
                         self.detail = "Cập nhật thất bại.".into();
+                        if self.update_latest.is_some() {
+                            self.show_update_notes = true;
+                        }
                     }
                 } else if ok {
                     self.progress = 100.0;
@@ -860,11 +931,9 @@ impl App {
                     self.push_log(msg);
                     self.detail = "Hoàn tất.".into();
                     if pending == Some("download_start") {
-                        let label = self.current_job_label.clone();
-                        let url = self.current_job_url.clone();
-                        if !label.is_empty() {
-                            self.add_history("ok", &label, &url);
-                            tray::notify("Toolbox", &format!("Tải xong: {label}"));
+                        if let Some(job) = self.current_job.clone() {
+                            self.add_history("ok", &job);
+                            self.notify("Toolbox", &format!("Tải xong: {}", job.label));
                         }
                     }
                 } else {
@@ -887,11 +956,9 @@ impl App {
                     self.push_log(msg);
                     self.detail = "Có lỗi — xem nhật ký.".into();
                     if pending == Some("download_start") && !self.cancelling_download {
-                        let label = self.current_job_label.clone();
-                        let url = self.current_job_url.clone();
-                        if !label.is_empty() {
-                            self.add_history("error", &label, &url);
-                            tray::notify("Toolbox", &format!("Tải lỗi: {label}"));
+                        if let Some(job) = self.current_job.clone() {
+                            self.add_history("error", &job);
+                            self.notify("Toolbox", &format!("Tải lỗi: {}", job.label));
                         }
                     }
                 }
@@ -1125,6 +1192,40 @@ impl App {
                     self.detail = "Đã xoá điểm khôi phục.".into();
                 }
             }
+            Some("check_update_info") => {
+                let manual = self.check_update_manual;
+                self.check_update_manual = false;
+                if let Some(err) = data["error"].as_str() {
+                    if manual {
+                        self.push_log(format!("❌ Kiểm tra cập nhật lỗi: {err}"));
+                        self.detail = "Không kiểm tra được cập nhật.".into();
+                    }
+                } else {
+                    let info = &data["info"];
+                    let available = info["available"].as_bool().unwrap_or(false);
+                    let latest = info["latest"].as_str().unwrap_or("?").to_string();
+                    let current = info["current"].as_str().unwrap_or("?").to_string();
+                    let notes = info["notes"].as_str().unwrap_or("").trim().to_string();
+                    if available {
+                        self.update_latest = Some(latest.clone());
+                        self.update_notes = notes;
+                        self.show_update_notes = manual;
+                        self.push_log(format!(
+                            "⬆ Có bản mới v{latest} (đang dùng v{current})."
+                        ));
+                        self.detail = format!("Có bản mới v{latest} — bấm để xem ghi chú.");
+                        self.notify("Toolbox", &format!("Có bản mới v{latest}"));
+                    } else {
+                        self.update_latest = None;
+                        self.update_notes.clear();
+                        self.show_update_notes = false;
+                        if manual {
+                            self.push_log(format!("✓ Đã là bản mới nhất (v{current})."));
+                            self.detail = "Đã là bản mới nhất.".into();
+                        }
+                    }
+                }
+            }
             Some("open_path") | Some("vnu_open_url") => {}
             Some("vnu_parse") => {
                 if let Some(rep) = data["report"].as_str() {
@@ -1193,10 +1294,14 @@ impl App {
                 self.progress = 0.0;
                 self.push_log("■ Đã hủy tải.");
                 self.detail = "Đã hủy tải.".into();
-                let label = self.current_job_label.clone();
-                let url = self.current_job_url.clone();
-                if !label.is_empty() {
-                    self.add_history("cancelled", &label, &url);
+                if let Some(job) = self.current_job.clone() {
+                    self.add_history("cancelled", &job);
+                }
+                if let Some(started) = self.current_job_started.take() {
+                    let cleaned = cleanup_partial_files(started);
+                    if cleaned > 0 {
+                        self.push_log(format!("• Đã dọn {cleaned} file tạm còn dở."));
+                    }
                 }
             }
             let mut chained = false;
@@ -1232,6 +1337,9 @@ impl App {
                     std::process::exit(0);
                 }
             }
+            if finished == Some("ping") && !self.busy {
+                self.start_update_check(false);
+            }
         }
     }
 
@@ -1249,7 +1357,18 @@ impl App {
         let close = iced::window::close_requests().map(Message::CloseRequested);
         let keys = iced::keyboard::listen().map(keyboard_shortcut);
         let win_events = iced::window::events().map(|(_id, ev)| Message::WindowEvent(ev));
-        Subscription::batch([tick, probe_tick, close, keys, win_events])
+        let auto_update =
+            iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Message::AutoUpdateTick);
+        let watch = iced::time::every(Duration::from_millis(600)).map(|_| Message::WindowWatch);
+        Subscription::batch([
+            tick,
+            probe_tick,
+            close,
+            keys,
+            win_events,
+            auto_update,
+            watch,
+        ])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -1401,21 +1520,84 @@ impl App {
             }
             Message::WindowEvent(ev) => match ev {
                 iced::window::Event::Moved(p) => {
-                    self.win_pos = Some((p.x, p.y));
-                    self.save_settings_throttled();
+                    if !main_window_max_or_min() {
+                        self.win_pos = Some((p.x, p.y));
+                        self.save_settings_throttled();
+                    }
                 }
                 iced::window::Event::Resized(s) => {
-                    self.win_size = (s.width, s.height);
-                    self.save_settings_throttled();
+                    if !main_window_max_or_min() {
+                        self.win_size = (s.width, s.height);
+                        self.save_settings_throttled();
+                    }
                 }
                 iced::window::Event::Opened { position, size } => {
-                    if let Some(p) = position {
-                        self.win_pos = Some((p.x, p.y));
+                    if !main_window_max_or_min() {
+                        if let Some(p) = position {
+                            self.win_pos = Some((p.x, p.y));
+                        }
+                        self.win_size = (size.width, size.height);
                     }
-                    self.win_size = (size.width, size.height);
                 }
                 _ => {}
             },
+            Message::WindowWatch => {
+                if self.tray_close && main_window_iconic_visible() {
+                    hide_main_window();
+                    self.push_log("• Đã thu nhỏ xuống system tray — nhấp đúp biểu tượng để mở lại.");
+                    self.notify("Toolbox", "Toolbox vẫn chạy trong tray — nhấp đúp để mở lại.");
+                }
+            }
+            Message::ToggleSettingsPanel => self.show_settings = !self.show_settings,
+            Message::ToggleTrayClose => {
+                self.tray_close = !self.tray_close;
+                self.save_settings();
+            }
+            Message::ToggleNotifications => {
+                self.notifications = !self.notifications;
+                self.save_settings();
+            }
+            Message::RetryHistory(i) => {
+                let job = self.download_history.get(i).and_then(|h| h.job.clone());
+                match job {
+                    Some(job) => {
+                        if self.busy {
+                            let pos = self.download_queue.len() + 1;
+                            self.push_log(format!(
+                                "↻ Đã thêm lại vào hàng đợi (#{pos}): {}",
+                                job.url
+                            ));
+                            self.download_queue.push_back(job);
+                            self.save_queue();
+                        } else {
+                            self.push_log(format!("↻ Tải lại: {}", job.url));
+                            self.start_dl_job_now(&job);
+                        }
+                    }
+                    None => self.push_log("⚠ Mục lịch sử cũ không có đủ thông tin để tải lại."),
+                }
+            }
+            Message::ClearHistory => {
+                let n = self.download_history.len();
+                self.download_history.clear();
+                self.save_history();
+                self.push_log(format!("• Đã xoá lịch sử tải ({n} mục)."));
+            }
+            Message::InstallUpdate => {
+                if self.start_backend("app_update", json!({"pid": std::process::id()})) {
+                    self.show_update_notes = false;
+                    self.progress = 0.0;
+                    self.detail = "Đang tải bản cập nhật…".into();
+                    let latest = self.update_latest.clone().unwrap_or_default();
+                    self.push_log(format!("▶ Tải bản cập nhật v{latest}…"));
+                }
+            }
+            Message::DismissUpdateNotes => self.show_update_notes = false,
+            Message::AutoUpdateTick => {
+                if !self.busy && self.update_latest.is_none() {
+                    self.start_update_check(false);
+                }
+            }
             Message::TogglePauseDownload => {
                 if !(self.busy && self.pending == Some("download_start")) {
                     self.push_log("⚠ Chỉ tạm dừng được khi đang tải.");
@@ -1445,13 +1627,12 @@ impl App {
                 });
             }
             Message::CheckUpdate => {
-                if self.start_backend(
-                    "app_update",
-                    json!({"pid": std::process::id()}),
-                ) {
-                    self.progress = 0.0;
-                    self.detail = "Đang kiểm tra cập nhật…".into();
-                    self.push_log("▶ Kiểm tra cập nhật…");
+                if self.update_latest.is_some() {
+                    self.show_update_notes = true;
+                } else if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.start_update_check(true);
                 }
             }
             Message::Noop => {}
@@ -1754,10 +1935,19 @@ impl App {
                 }
             }
             Message::CloseRequested(id) => {
+                if EXIT_REQUESTED.load(Ordering::SeqCst) {
+                    self.save_settings();
+                    return iced::window::close(id);
+                }
                 if self.busy && self.download_paused {
                     self.push_log("⚠ Đang tạm dừng tải — hãy bấm Tiếp tục trước khi đóng app.");
                 } else if self.busy {
                     self.push_log("⚠ Đang có tác vụ chạy — đợi xong rồi hãy đóng app.");
+                } else if self.tray_close {
+                    self.save_settings();
+                    hide_main_window();
+                    self.push_log("• Đã ẩn xuống system tray (tắt trong Cài đặt hoặc chuột phải icon → Thoát).");
+                    self.notify("Toolbox", "Toolbox vẫn chạy trong tray — nhấp đúp để mở lại.");
                 } else {
                     self.save_settings();
                     return iced::window::close(id);
@@ -1778,26 +1968,101 @@ impl App {
             3 => self.view_tweaks(),
             _ => self.view_vnu(),
         };
-        let main = container(column![
-            self.view_header(),
-            container(body).height(Length::Fill)
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding([18, 22])
-        .style(main_style);
+        let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
+        if let Some(banner) = self.update_banner() {
+            cols.push(banner);
+        }
+        if let Some(banner) = self.settings_banner() {
+            cols.push(banner);
+        }
+        cols.push(container(body).height(Length::Fill).into());
+        let main = container(column(cols).spacing(10))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([18, 22])
+            .style(main_style);
         row![self.view_sidebar(), main].into()
+    }
+
+    fn update_banner(&self) -> Option<Element<'_, Message>> {
+        if !self.show_update_notes {
+            return None;
+        }
+        let latest = self.update_latest.as_ref()?;
+        let has_notes = !self.update_notes.trim().is_empty();
+        let notes_el: Element<'_, Message> = if has_notes {
+            scrollable(
+                text(self.update_notes.trim().to_string())
+                    .size(12)
+                    .color(pal().muted)
+                    .line_height(1.35),
+            )
+            .height(Length::Fixed(110.0))
+            .into()
+        } else {
+            text("Không có ghi chú cho bản này.")
+                .size(12)
+                .color(pal().muted)
+                .into()
+        };
+        Some(card(column![
+            row![
+                label_colored(&format!("CÓ BẢN MỚI v{latest}"), pal().accent),
+                space::horizontal(),
+                btn_small_secondary("Để sau", Message::DismissUpdateNotes),
+            ]
+            .align_y(iced::Center),
+            notes_el,
+            row![
+                btn_primary("Cập nhật ngay", Message::InstallUpdate),
+                text("Tự tải, xác minh SHA-256 + chữ ký rồi khởi động lại.")
+                    .size(11)
+                    .color(pal().dim),
+            ]
+            .spacing(10)
+            .align_y(iced::Center),
+        ]
+        .spacing(8)))
+    }
+
+    fn settings_banner(&self) -> Option<Element<'_, Message>> {
+        if !self.show_settings {
+            return None;
+        }
+        Some(card(column![
+            row![
+                label_colored("CÀI ĐẶT", pal().primary),
+                space::horizontal(),
+                btn_small_secondary("Đóng", Message::ToggleSettingsPanel),
+            ]
+            .align_y(iced::Center),
+            opt_check(
+                "Đóng / thu nhỏ cửa sổ xuống system tray",
+                self.tray_close,
+                Message::ToggleTrayClose,
+            ),
+            opt_check(
+                "Hiện thông báo khi tải xong / lỗi / có bản mới",
+                self.notifications,
+                Message::ToggleNotifications,
+            ),
+        ]
+        .spacing(8)))
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
         let nav: Vec<Element<'_, Message>> = (0..5)
             .map(|i| nav_button(NAV_CODES[i], NAV_LABELS[i], i, self.tab))
             .collect();
+        let update_label = match &self.update_latest {
+            Some(lat) => format!("⬆ Có bản mới v{lat}"),
+            None => "Kiểm tra cập nhật".to_string(),
+        };
         let footer = container(
             column![
-                text("ENGINE").size(10).color(pal().primary).font(bold()),
+                text("ENGINE").size(11).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.6.0 · {}", self.backend_version))
+                text(format!("v2.7.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -1808,10 +2073,11 @@ impl App {
                     },
                     Message::ToggleTheme,
                 ),
-                btn_small_secondary("Kiểm tra cập nhật", Message::CheckUpdate),
+                btn_small_secondary(&update_label, Message::CheckUpdate),
                 btn_small_secondary("Ẩn xuống tray", Message::HideToTray),
+                btn_small_secondary("Cài đặt", Message::ToggleSettingsPanel),
                 text("Ctrl+1…5 chuyển tab · Ctrl+S lưu log")
-                    .size(10)
+                    .size(11)
                     .color(pal().dim),
             ]
             .spacing(5),
@@ -1829,7 +2095,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.6.0").size(11).color(pal().dim),
+                        text("v2.7.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -1859,6 +2125,9 @@ impl App {
                 admin_color,
             ),
         ];
+        if let Some(lat) = &self.update_latest {
+            chip_items.push(chip(&format!("⬆ v{lat}"), pal().accent));
+        }
         if !self.is_admin {
             chip_items.push(btn_admin("Chạy Admin", Message::ElevateAdmin));
         }
@@ -1920,10 +2189,10 @@ impl App {
         } else {
             let qlen = self.download_queue.len();
             let mut q_rows: Vec<Element<'_, Message>> = Vec::new();
-            for (i, j) in self.download_queue.iter().take(3).enumerate() {
+            for (i, j) in self.download_queue.iter().enumerate() {
                 let mut short = j.url.clone();
-                if short.chars().count() > 24 {
-                    short = format!("{}…", short.chars().take(23).collect::<String>());
+                if short.chars().count() > 26 {
+                    short = format!("{}…", short.chars().take(25).collect::<String>());
                 }
                 let mut btns: Vec<Element<'_, Message>> = Vec::new();
                 if i > 0 {
@@ -1946,14 +2215,7 @@ impl App {
                     .into(),
                 );
             }
-            if qlen > 3 {
-                q_rows.push(
-                    text(format!("… và {} mục nữa", qlen - 3))
-                        .size(10)
-                        .color(pal().dim)
-                        .into(),
-                );
-            }
+            let qh = (qlen as f32 * 23.0).clamp(24.0, 120.0);
             column![
                 row![
                     text(format!("Hàng đợi: {qlen} mục (tự lưu)"))
@@ -1964,7 +2226,8 @@ impl App {
                     btn_small_secondary("Xoá hết", Message::ClearQueue),
                 ]
                 .align_y(iced::Center),
-                column(q_rows).spacing(2),
+                scrollable(column(q_rows).spacing(2).width(Length::Fill))
+                    .height(Length::Fixed(qh)),
             ]
             .spacing(3)
             .into()
@@ -1972,29 +2235,45 @@ impl App {
         let history_el: Element<'_, Message> = if self.download_history.is_empty() {
             space::vertical().height(Length::Fixed(0.0)).into()
         } else {
-            let items: Vec<Element<'_, Message>> = self
-                .download_history
-                .iter()
-                .take(3)
-                .map(|it| {
-                    let (icon, color) = match it.status.as_str() {
-                        "ok" => ("✓", pal().success),
-                        "cancelled" => ("■", pal().warn),
-                        _ => ("❌", pal().danger),
-                    };
-                    let mut lab = it.label.clone();
-                    if lab.chars().count() > 22 {
-                        lab = format!("{}…", lab.chars().take(21).collect::<String>());
-                    }
-                    text(format!("{icon} {lab} · {}", it.time))
-                        .size(10)
-                        .color(color)
-                        .into()
-                })
-                .collect();
+            let mut items: Vec<Element<'_, Message>> = Vec::new();
+            for (i, it) in self.download_history.iter().enumerate() {
+                let (icon, color) = match it.status.as_str() {
+                    "ok" => ("✓", pal().success),
+                    "cancelled" => ("■", pal().warn),
+                    _ => ("❌", pal().danger),
+                };
+                let mut lab = it.label.clone();
+                if lab.chars().count() > 20 {
+                    lab = format!("{}…", lab.chars().take(19).collect::<String>());
+                }
+                let mut row_items: Vec<Element<'_, Message>> = vec![text(format!(
+                    "{icon} {lab} · {}",
+                    it.time
+                ))
+                .size(11)
+                .color(color)
+                .into()];
+                row_items.push(space::horizontal().into());
+                if it.job.is_some() {
+                    row_items.push(btn_tiny("↻", Message::RetryHistory(i)));
+                }
+                items.push(
+                    row(row_items)
+                        .spacing(4)
+                        .align_y(iced::Center)
+                        .into(),
+                );
+            }
+            let hh = (items.len() as f32 * 23.0).clamp(24.0, 120.0);
             column![
-                label_colored("LỊCH SỬ TẢI", pal().primary),
-                column(items).spacing(2),
+                row![
+                    label_colored("LỊCH SỬ TẢI", pal().primary),
+                    space::horizontal(),
+                    btn_tiny("Xoá lịch sử", Message::ClearHistory),
+                ]
+                .align_y(iced::Center),
+                scrollable(column(items).spacing(2).width(Length::Fill))
+                    .height(Length::Fixed(hh)),
             ]
             .spacing(3)
             .into()
@@ -2039,7 +2318,7 @@ impl App {
                     .style(progress_style),
                 text(detail).size(12).color(pal().muted),
                 text(disk_label)
-                    .size(10)
+                    .size(11)
                     .color(if disk_low { pal().warn } else { pal().dim }),
                 queue_el,
                 history_el,
@@ -2841,6 +3120,9 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
 
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
+static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+const MIN_WIN_W: i32 = 980;
+const MIN_WIN_H: i32 = 620;
 
 fn load_theme_pref() -> bool {
     let st = load_settings_value();
@@ -3128,11 +3410,17 @@ fn load_history() -> Vec<HistoryItem> {
     if let Ok(text) = std::fs::read_to_string(history_path()) {
         if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&strip_bom(text)) {
             for v in arr {
+                let job = if v["job"].is_object() {
+                    DlJob::from_json(&v["job"])
+                } else {
+                    None
+                };
                 out.push(HistoryItem {
                     label: v["label"].as_str().unwrap_or("").to_string(),
                     url: v["url"].as_str().unwrap_or("").to_string(),
                     status: v["status"].as_str().unwrap_or("error").to_string(),
                     time: v["time"].as_str().unwrap_or("").to_string(),
+                    job,
                 });
             }
         }
@@ -3205,6 +3493,10 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: Hwnd, rect: *mut WinRect) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    fn IsZoomed(hwnd: Hwnd) -> i32;
+    fn IsIconic(hwnd: Hwnd) -> i32;
+    fn SystemParametersInfoW(action: u32, param: u32, out: *mut WinRect, winini: u32) -> i32;
+    fn GetDpiForSystem() -> u32;
 }
 
 #[repr(C)]
@@ -3247,19 +3539,18 @@ unsafe extern "system" fn find_window_cb(hwnd: Hwnd, lparam: isize) -> i32 {
         }
         // Tìm cửa sổ instance khác thì phải đang hiển thị; tìm cửa sổ của
         // chính mình (kể cả đang ẩn xuống tray) thì không cần visible.
-        if ctx.skip_self && IsWindowVisible(hwnd) == 0 {
-            return 1;
-        }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
         let me = std::process::id();
-        if ctx.skip_self && pid == me {
+        if ctx.skip_self {
+            if IsWindowVisible(hwnd) == 0 || pid == me || !window_area_ok(hwnd) {
+                return 1;
+            }
+        } else if pid != me {
             return 1;
         }
-        if !ctx.skip_self && pid != me {
-            return 1;
-        }
-        if window_title(hwnd) == "Toolbox" && window_area_ok(hwnd) {
+        let area_ok = window_area_ok(hwnd) || IsIconic(hwnd) != 0;
+        if window_title(hwnd) == "Toolbox" && area_ok {
             ctx.found = Some(hwnd);
             return 0;
         }
@@ -3289,6 +3580,161 @@ fn restore_main_window() {
             SetForegroundWindow(hwnd);
         }
     }
+}
+
+fn main_window_max_or_min() -> bool {
+    match find_main_window(false) {
+        Some(hwnd) => unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 },
+        None => false,
+    }
+}
+
+fn main_window_iconic_visible() -> bool {
+    match find_main_window(false) {
+        Some(hwnd) => unsafe { IsIconic(hwnd) != 0 && IsWindowVisible(hwnd) != 0 },
+        None => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WinGeom {
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+fn logical_work_area() -> WinRect {
+    let mut rc = WinRect {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    let ok = unsafe { SystemParametersInfoW(0x0030, 0, &mut rc, 0) };
+    if ok == 0 || rc.right <= rc.left || rc.bottom <= rc.top {
+        rc = WinRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+    }
+    let dpi = unsafe { GetDpiForSystem() };
+    let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+    WinRect {
+        left: (rc.left as f32 / scale).round() as i32,
+        top: (rc.top as f32 / scale).round() as i32,
+        right: (rc.right as f32 / scale).round() as i32,
+        bottom: (rc.bottom as f32 / scale).round() as i32,
+    }
+}
+
+const WINDOW_CHROME_W: i32 = 20;
+const WINDOW_CHROME_H: i32 = 48;
+
+fn clamp_window_geom(g: WinGeom, work: WinRect, min_w: i32, min_h: i32) -> WinGeom {
+    // iced size l? client area; vi?n + title bar chi?m th?m ~20x48 logical px.
+    let work_w = (work.right - work.left).max(1);
+    let work_h = (work.bottom - work.top).max(1);
+    let max_w = (work_w - WINDOW_CHROME_W).max(min_w.min(work_w));
+    let max_h = (work_h - WINDOW_CHROME_H).max(min_h.min(work_h));
+    let w = (g.w as i32).clamp(min_w.min(max_w), max_w) as u32;
+    let h = (g.h as i32).clamp(min_h.min(max_h), max_h) as u32;
+    let x_max = (work.right - WINDOW_CHROME_W - w as i32).max(work.left);
+    let y_max = (work.bottom - WINDOW_CHROME_H - h as i32).max(work.top);
+    WinGeom {
+        x: g.x.clamp(work.left, x_max),
+        y: g.y.clamp(work.top, y_max),
+        w,
+        h,
+    }
+}
+
+fn load_window_geometry() -> (f32, f32, iced::window::Position) {
+    let st = load_settings_value();
+    let raw_w = st["window"]["w"].as_f64().unwrap_or(1160.0).round() as i32;
+    let raw_h = st["window"]["h"].as_f64().unwrap_or(675.0).round() as i32;
+    let raw_w = if raw_w > 0 { raw_w } else { 1160 };
+    let raw_h = if raw_h > 0 { raw_h } else { 675 };
+    let saved_pos = match (st["window"]["x"].as_f64(), st["window"]["y"].as_f64()) {
+        (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
+            Some((x.round() as i32, y.round() as i32))
+        }
+        _ => None,
+    };
+    let work = logical_work_area();
+    let work_w = work.right - work.left;
+    let work_h = work.bottom - work.top;
+    let w = raw_w.clamp(MIN_WIN_W.min(work_w), work_w.max(MIN_WIN_W));
+    let h = raw_h.clamp(MIN_WIN_H.min(work_h), work_h.max(MIN_WIN_H));
+    let (dx, dy) = match saved_pos {
+        Some(p) => p,
+        None => (
+            work.left + ((work_w - w).max(0)) / 2,
+            work.top + ((work_h - h).max(0)) / 2,
+        ),
+    };
+    let g = clamp_window_geom(
+        WinGeom {
+            x: dx,
+            y: dy,
+            w: w as u32,
+            h: h as u32,
+        },
+        work,
+        MIN_WIN_W,
+        MIN_WIN_H,
+    );
+    (
+        g.w as f32,
+        g.h as f32,
+        iced::window::Position::Specific(iced::Point::new(g.x as f32, g.y as f32)),
+    )
+}
+
+fn cleanup_partial_files_in(dir: &Path, since: SystemTime) -> usize {
+    let mut cleaned = 0usize;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_dir() {
+            cleaned += cleanup_partial_files_in(&path, since);
+            continue;
+        }
+        if !ft.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let is_partial = name.ends_with(".part")
+            || name.ends_with(".ytdl")
+            || name.ends_with(".temp")
+            || name.ends_with(".tmp");
+        if !is_partial {
+            continue;
+        }
+        let recent = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|m| m >= since)
+            .unwrap_or(false);
+        if recent && std::fs::remove_file(&path).is_ok() {
+            cleaned += 1;
+        }
+    }
+    cleaned
+}
+
+fn cleanup_partial_files(since: SystemTime) -> usize {
+    cleanup_partial_files_in(&app_source_dir().join("Toolbox Downloads"), since)
 }
 
 mod tray {
@@ -3542,6 +3988,7 @@ mod tray {
                     if id == 1 {
                         super::restore_main_window();
                     } else if id == 2 {
+                        super::EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
                         if let Some(main) = super::find_main_window(false) {
                             PostMessageW(main, 0x0010, 0, 0);
                         }
@@ -3722,7 +4169,7 @@ fn label(s: &str) -> Element<'static, Message> {
 }
 
 fn label_colored(s: &str, color: Color) -> Element<'static, Message> {
-    text(s.to_string()).size(10).color(color).font(bold()).into()
+    text(s.to_string()).size(11).color(color).font(bold()).into()
 }
 
 fn field_label(s: &'static str) -> Element<'static, Message> {
@@ -3849,9 +4296,9 @@ fn btn_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a,
         .into()
 }
 
-fn btn_small_secondary<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
+fn btn_small_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
     button(
-        text(title.to_string())
+        text(title.into())
             .size(11)
             .color(pal().primary)
             .font(bold()),
@@ -3878,7 +4325,7 @@ fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Messag
 fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     button(
         text(title.to_string())
-            .size(10)
+            .size(11)
             .color(pal().primary)
             .font(bold()),
     )
@@ -4218,10 +4665,10 @@ fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style
 
 fn danger_button_style(_theme: &Theme, status: button::Status) -> button::Style {
     let bg = match status {
-        button::Status::Hovered => mix(pal().danger, Color::BLACK, 0.10),
-        button::Status::Pressed => mix(pal().danger, Color::BLACK, 0.22),
+        button::Status::Hovered => mix(pal().danger_bg, Color::BLACK, 0.10),
+        button::Status::Pressed => mix(pal().danger_bg, Color::BLACK, 0.22),
         button::Status::Disabled => pal().card_hi,
-        _ => pal().danger,
+        _ => pal().danger_bg,
     };
     button::Style {
         background: Some(bg.into()),
@@ -4356,7 +4803,11 @@ fn checkbox_style(_theme: &Theme, status: checkbox::Status) -> checkbox::Style {
         } else {
             pal().card.into()
         },
-        icon_color: Color::WHITE,
+        icon_color: if is_checked {
+            pal().on_primary
+        } else {
+            pal().text
+        },
         border: Border {
             color: if is_checked {
                 pal().primary
@@ -4409,24 +4860,11 @@ fn main() -> iced::Result {
         return Ok(());
     }
     crate::tray::start();
-    let st = load_settings_value();
-    let mut w = st["window"]["w"].as_f64().unwrap_or(1160.0) as f32;
-    let mut h = st["window"]["h"].as_f64().unwrap_or(675.0) as f32;
-    if !(760.0..=4000.0).contains(&w) {
-        w = 1160.0;
-    }
-    if !(480.0..=3000.0).contains(&h) {
-        h = 675.0;
-    }
-    let pos = match (st["window"]["x"].as_f64(), st["window"]["y"].as_f64()) {
-        (Some(x), Some(y)) if (-2000.0..8000.0).contains(&x) && (-2000.0..8000.0).contains(&y) => {
-            iced::window::Position::Specific(iced::Point::new(x as f32, y as f32))
-        }
-        _ => iced::window::Position::Default,
-    };
+    let (w, h, pos) = load_window_geometry();
     iced::application(App::boot, App::update, App::view)
         .window(iced::window::Settings {
             icon: iced::window::icon::from_file_data(LOGO_ICON_PNG, None).ok(),
+            min_size: Some(iced::Size::new(MIN_WIN_W as f32, MIN_WIN_H as f32)),
             ..Default::default()
         })
         .title("Toolbox")
@@ -4442,4 +4880,144 @@ fn main() -> iced::Result {
         .subscription(App::subscription)
         .exit_on_close_request(false)
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contrast_lum(c: Color) -> f32 {
+        fn ch(v: f32) -> f32 {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let la = contrast_lum(a);
+        let lb = contrast_lum(b);
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn window_geometry_is_clamped_to_work_area() {
+        let work = WinRect {
+            left: 0,
+            top: 0,
+            right: 1536,
+            bottom: 825,
+        };
+        let bad = WinGeom {
+            x: -500,
+            y: -400,
+            w: 4000,
+            h: 3000,
+        };
+        let g = clamp_window_geom(bad, work, MIN_WIN_W, MIN_WIN_H);
+        assert_eq!((g.w, g.h), (1516, 777));
+        assert!(g.x >= work.left && g.y >= work.top);
+        assert!(g.x + g.w as i32 <= work.right);
+        assert!(g.y + g.h as i32 <= work.bottom);
+        let small = clamp_window_geom(
+            WinGeom {
+                x: 10000,
+                y: 10000,
+                w: 200,
+                h: 100,
+            },
+            work,
+            MIN_WIN_W,
+            MIN_WIN_H,
+        );
+        assert_eq!((small.w, small.h), (MIN_WIN_W as u32, MIN_WIN_H as u32));
+        assert!(small.x + small.w as i32 <= work.right);
+        assert!(small.y + small.h as i32 <= work.bottom);
+        let r = clamp_window_geom(
+            WinGeom {
+                x: -7,
+                y: -7,
+                w: 1536,
+                h: 801,
+            },
+            work,
+            MIN_WIN_W,
+            MIN_WIN_H,
+        );
+        assert_eq!((r.x, r.y), (0, 0));
+    }
+
+    #[test]
+    fn dljob_json_has_no_removed_fields() {
+        let job = DlJob {
+            url: "https://x/y".into(),
+            mode: "1".into(),
+            fmt: "MP3".into(),
+            qual: "auto".into(),
+            format_id: None,
+            label: "MP3".into(),
+            playlist: false,
+            cookies: false,
+            sponsorblock: false,
+            subs_chapters: false,
+            pot: false,
+            sub_langs: "vi.*,en.*".into(),
+        };
+        let v = job.to_json();
+        for k in ["archive", "proxy", "limit_rate"] {
+            assert!(v.get(k).is_none(), "unexpected field {k}");
+        }
+        assert_eq!(v.as_object().unwrap().len(), 12);
+        let old = json!({"url":"https://old","mode":"2","fmt":"x","qual":"y","label":"z","archive":true,"proxy":"socks5://x","limit_rate":"500K"});
+        let parsed = DlJob::from_json(&old).unwrap();
+        assert_eq!(parsed.url, "https://old");
+        assert_eq!(parsed.sub_langs, "vi.*,en.*");
+    }
+
+    #[test]
+    fn cleanup_partial_removes_only_recent_partial_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "toolbox_cleanup_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.part"), b"x").unwrap();
+        std::fs::write(dir.join("sub/b.tmp"), b"x").unwrap();
+        std::fs::write(dir.join("keep.mp3"), b"x").unwrap();
+        let since = SystemTime::now() - Duration::from_secs(5);
+        let n = cleanup_partial_files_in(&dir, since);
+        assert_eq!(n, 2);
+        assert!(!dir.join("a.part").exists());
+        assert!(!dir.join("sub/b.tmp").exists());
+        assert!(dir.join("keep.mp3").exists());
+        let future = SystemTime::now() + Duration::from_secs(60);
+        assert_eq!(cleanup_partial_files_in(&dir, future), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_text_contrast_is_accessible() {
+        for p in [&LIGHT, &DARK] {
+            let pairs = [
+                ("text/card", p.text, p.card),
+                ("muted/card", p.muted, p.card),
+                ("dim/card", p.dim, p.card),
+                ("primary/card", p.primary, p.card),
+                ("danger/card", p.danger, p.card),
+                ("success/card", p.success, p.card),
+                ("warn/card", p.warn, p.card),
+            ];
+            for (name, fg, bg) in pairs {
+                let c = contrast(fg, bg);
+                assert!(c >= 4.5, "{name} contrast {c:.2}");
+            }
+            assert!(contrast(Color::WHITE, p.violet) >= 4.5);
+            assert!(contrast(Color::WHITE, p.danger_bg) >= 4.5);
+            assert!(contrast(p.on_primary, p.primary) >= 4.5);
+        }
+    }
 }
