@@ -21,7 +21,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 
 
 class DummyStream(io.StringIO):

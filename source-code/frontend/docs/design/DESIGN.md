@@ -91,6 +91,20 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
+## Tải file & phản hồi (v3.1.0)
+
+- **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút Dùng / ✕) + kéo-thả file
+  `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).
+- **Lỗi & thử lại:** lỗi tạm thời (mạng/5xx/429/timeout, mã thoát chung) tự thử lại tối đa 2 lần
+  1.5s → 3s, hiển thị đếm ngược; lỗi vĩnh viễn (4xx/unsupported/hết dung lượng) dừng ngay, hiện
+  banner “LỖI TẢI GẦN NHẤT” + nút Thử lại/Bỏ qua và toast lỗi có nút Thử lại.
+- **Trung tâm hoạt động (panel Trạng thái):** job đang tải (label + URL), progress, hàng đợi có
+  nhãn “đang chờ” + ↑/↓/✕, lịch sử có trạng thái Xong/Đã huỷ/Lỗi + nút **Mở** file + ↻ tải lại;
+  empty state hướng dẫn khi chưa có lịch sử.
+- **Toast & notification:** toast chỉ cho việc đã xong (3–5s, có nút hành động như Mở thư mục /
+  Thử lại, không cướp focus); notification hệ thống (balloon) chỉ khi cửa sổ ẩn/thu nhỏ.
+- **Tray menu:** Mở Toolbox · Mở thư mục tải · Thoát.
+
 ## Phím tắt (hiển thị trong drawer Cài đặt + gợi ý sidebar)
 
 - `Ctrl+K` bảng lệnh · `Ctrl+B` thu gọn/mở sidebar · `Ctrl+D` sáng/tối · `Ctrl+1…5` chuyển tab ·
