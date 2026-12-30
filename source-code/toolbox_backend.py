@@ -5194,6 +5194,9 @@ def stage_update(manifest, pid=None):
         if wait_block:
             lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
         lines += [
+            # Xoá .bak cũ trước khi backup: nếu copy backup lỗi thì rollback
+            # không được phép khôi phục nhầm bản .bak từ lần cập nhật trước.
+            'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
             'if not exist "%s" goto no_bak_exe' % target,
             'copy /Y "%s" "%s.bak" >nul' % (target, target),
             "if errorlevel 1 goto rollback",
@@ -5286,6 +5289,7 @@ def stage_update(manifest, pid=None):
     if wait_block:
         lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
     lines += [
+        'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'if not exist "%s" goto no_bak_exe' % target,
         'copy /Y "%s" "%s.bak" >nul' % (target, target),
         "if errorlevel 1 goto rollback",
