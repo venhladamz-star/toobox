@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 2.10.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 2.12.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.10.0)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.12.0)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.10.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.12.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v2.10.0)
+## Tính năng vận hành (v2.12.0)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -81,27 +81,43 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Ghi chú 2 cột:** mẹo tải + giải thích thuật ngữ (cookie trình duyệt, SponsorBlock, phụ
-  đề/chapters, PO Token).
+- **Giao diện & chuyển động (v2.12.0):**
+  - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
+    pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
+    + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
+  - **Cài đặt dạng drawer bên phải:** mở/đóng bằng nút Cài đặt, `Esc`, hoặc click nền — không
+    đẩy nội dung, không nhảy layout; gồm Hành vi, Giao diện & chuyển động, bảng phím tắt.
+  - **Bảng lệnh `Ctrl+K`:** tìm không dấu tiếng Việt, `↑/↓` chọn, `Enter` chạy, `Esc` đóng,
+    tự focus ô nhập, phím tắt vẫn ăn khi text_input đang giữ focus.
+  - **Motion system:** nút bấm chuyển màu mượt (`iced_anim::widget::button`), thanh bên thu
+    gọn/mở rộng bằng spring (`Ctrl+B`), chuyển tab crossfade + trượt nhẹ, toast stack góc
+    dưới-phải trượt vào/tự ẩn, skeleton shimmer khi backend khởi động.
+  - **Giảm chuyển động:** công tắc trong Cài đặt (lưu `settings.json`) tắt mọi animation,
+    chuyển cảnh tức thì.
+  - **Progressive disclosure:** ghi chú & thuật ngữ ở tab Tải Nhạc/Video ẩn mặc định, mở bằng
+    nút **Ghi chú & thuật ngữ (5 mục)**; tab Sau Cài Win tách 2 card (Tối ưu an toàn · Công cụ)
+    với ghi chú 23 mục 2 cột gọn, không lồng card.
+  - **Hiệu năng nghỉ:** subscription chỉ chạy khi cần (tick tải/đang tải, tray khi bật,
+    toast/skeleton khi đang hiện), stack overlay luôn đủ slot cố định để không reset focus.
 - **Xoá điểm khôi phục:** tab Sau Cài Win chọn 1 điểm rồi bấm **Xoá điểm đã chọn** (xác nhận;
   cần Admin; chỉ xoá đúng điểm đó qua `srclient.dll!SRRemoveRestorePoint`).
-- **Sau Cài Win — 1 vùng duy nhất + 1 nút “Tối ưu an toàn”:** toàn bộ tweak (23 mục, không còn
-  checkbox rời) gom vào 1 nút duy nhất **Tối ưu an toàn** (kèm checkbox Restore Point và nút
-  Hoàn tác); bên dưới có **ghi chú 2 cột liệt kê ngắn gọn 23 mục**: Hibernate, Hiệu ứng: bóng
-  cửa sổ + ảnh thu nhỏ + mượt chữ (đúng 3 hiệu ứng Show shadows under windows / Show thumbnails
-  instead of icons / Smooth edges of screen fonts), Cortana & quảng cáo, menu & tắt máy, app chạy
-  nền, lịch sử hoạt động, Widgets, vị trí, gợi ý cài app, Telemetry, Delivery Optimization, WPBT,
-  app cắm thiết bị, Dark theme, đuôi file, file ẩn, Bing Search, gợi ý Start, Settings Home,
-  màn hình khóa, Sticky Keys, menu chuột phải kiểu cũ (Win11), Windows AI/Copilot. Toàn bộ
-  tweak + công cụ + điểm khôi phục nằm chung 1 card cuộn liên tục.
-- **Công cụ trong cùng vùng:** Quét/Ẩn EFI, mở msconfig, Dọn cache WU, Dọn Disk Cleanup/WinSxS
+- **Sau Cài Win — 1 nút “Tối ưu an toàn”:** toàn bộ tweak (23 mục, không còn checkbox rời)
+  gom vào 1 nút duy nhất **Tối ưu an toàn** (kèm checkbox Restore Point và nút Hoàn tác);
+  bên dưới có **ghi chú 2 cột liệt kê ngắn gọn 23 mục**: Hibernate, Hiệu ứng: bóng cửa sổ +
+  ảnh thu nhỏ + mượt chữ (đúng 3 hiệu ứng Show shadows under windows / Show thumbnails
+  instead of icons / Smooth edges of screen fonts), Cortana & quảng cáo, menu & tắt máy, app
+  chạy nền, lịch sử hoạt động, Widgets, vị trí, gợi ý cài app, Telemetry, Delivery
+  Optimization, WPBT, app cắm thiết bị, Dark theme, đuôi file, file ẩn, Bing Search, gợi ý
+  Start, Settings Home, màn hình khóa, Sticky Keys, menu chuột phải kiểu cũ (Win11), Windows
+  AI/Copilot. Tab chia 2 card: **Tối ưu an toàn** và **Công cụ** (không lồng card, hàng phẳng).
+- **Công cụ:** Quét/Ẩn EFI, mở msconfig, Dọn cache WU, Dọn Disk Cleanup/WinSxS
   (DISM StartComponentCleanup /ResetBase + cleanmgr), Xoá file tạm (%TEMP%, %TMP%,
   C:\Windows\Temp — giữ `remoteIpMoProxy_*`), Sửa NTP `pool.ntp.org`, Restore Point
   (tạo/tải lại/khôi phục/xoá).
 - **Chống Not Responding:** cache HWND cửa sổ chính (không EnumWindows mỗi event/timer),
   cache dung lượng ổ đĩa 3 giây, nhịp tick 50ms thay vì 25ms.
-- **Ghi nhớ:** theme, tùy chọn tải, cài đặt tray/thông báo, kích thước/vị trí cửa sổ trong
-  `source-code\settings.json`.
+- **Ghi nhớ:** theme, tùy chọn tải, cài đặt tray/thông báo, giảm chuyển động, thu gọn thanh
+  bên, kích thước/vị trí cửa sổ trong `source-code\settings.json`.
 - **Accessibility:** chữ tối thiểu 11px, màu chữ/nền đạt WCAG AA (≥4.5:1) ở cả theme sáng
   và tối (có test tự động).
 - **Checksum tools:** yt-dlp cập nhật bằng tải + verify `SHA2-256SUMS`; Deno dùng digest

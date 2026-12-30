@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.10.0"
+APP_VERSION = "2.12.0"
 
 
 class DummyStream(io.StringIO):

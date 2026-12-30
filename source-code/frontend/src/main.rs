@@ -14,12 +14,16 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 
 use iced::widget::{
-    button, checkbox, column, container, image, progress_bar, row, scrollable, space, text,
-    text_input,
+    button, checkbox, column, container, image, mouse_area, opaque, progress_bar, row, scrollable,
+    space, stack, text, text_input,
 };
 use iced::{
-    Background, Border, Color, Degrees, Element, Font, Gradient, Length, Shadow, Subscription,
-    Task, Theme, Vector,
+    Background, Border, Color, Degrees, Element, Font, Gradient, Length, Padding, Shadow,
+    Subscription, Task, Theme, Vector,
+};
+use iced_anim::widget::button as anim_button;
+use iced_anim::{
+    Animated, Animation as MotionView, AnimationBuilder, Event as AnimEvent, spring::Motion,
 };
 
 // ── Design tokens: Swiss Minimalism light + dark mode (pal() theo DARK_MODE)
@@ -54,7 +58,7 @@ struct Palette {
 static LIGHT: Palette = Palette {
     bg_top: Color::from_rgb(0.973, 0.980, 0.988),
     bg_bottom: Color::from_rgb(0.937, 0.965, 1.0),
-    sidebar: Color::from_rgb(1.0, 1.0, 1.0),
+    sidebar: Color::from_rgb(0.953, 0.965, 0.984),
     card: Color::from_rgb(1.0, 1.0, 1.0),
     card_hi: Color::from_rgb(0.914, 0.933, 0.961),
     input: Color::from_rgb(0.973, 0.980, 0.988),
@@ -82,7 +86,7 @@ static LIGHT: Palette = Palette {
 static DARK: Palette = Palette {
     bg_top: Color::from_rgb(0.043, 0.055, 0.094),
     bg_bottom: Color::from_rgb(0.067, 0.078, 0.133),
-    sidebar: Color::from_rgb(0.051, 0.065, 0.110),
+    sidebar: Color::from_rgb(0.035, 0.045, 0.082),
     card: Color::from_rgb(0.071, 0.090, 0.141),
     card_hi: Color::from_rgb(0.118, 0.153, 0.216),
     input: Color::from_rgb(0.043, 0.059, 0.102),
@@ -114,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.10.0";
+const APP_VERSION: &str = "2.12.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -224,6 +228,16 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
+// ── Motion system (v2.12.0) ─────────────────────────────────────────────
+// Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
+const SIDEBAR_W: f32 = 232.0;
+const SIDEBAR_W_COLLAPSED: f32 = 76.0;
+const MOTION_FAST_MS: u64 = 120;
+const MOTION_BASE_MS: u64 = 180;
+const MOTION_SLOW_MS: u64 = 260;
+const TOAST_LIFE_MS: u64 = 4200;
+const PALETTE_ROWS: usize = 8;
+
 // 23 tweak gom vào 1 nút "Tối ưu an toàn" (id backend, tên hiển thị ghi chú)
 const TWEAKS: [(&str, &str); 23] = [
     ("hiber", "Tắt Hibernate & Fast Startup"),
@@ -257,6 +271,51 @@ const OFFICE_VERSIONS: [(&str, &str, &str); 4] = [
     ("hs2021", "Office 2021", "Home & Student · XLOOKUP, giao diện Win 11"),
     ("hs2024", "Office 2024", "Home · mới nhất, Excel nhanh, ODF 1.4"),
 ];
+
+// ── Command palette (Ctrl+K) ────────────────────────────────────────────
+#[derive(Debug, Clone, Copy)]
+struct PaletteCmd {
+    id: &'static str,
+    group: &'static str,
+    title: &'static str,
+    keys: &'static str,
+    keywords: &'static str,
+}
+
+const PALETTE_CMDS: [PaletteCmd; 15] = [
+    PaletteCmd { id: "tab0", group: "Đi tới", title: "Tải Nhạc / Video", keys: "Ctrl+1", keywords: "download nhac video tai link" },
+    PaletteCmd { id: "tab1", group: "Đi tới", title: "Tải Ứng Dụng", keys: "Ctrl+2", keywords: "app ung dung tai" },
+    PaletteCmd { id: "tab2", group: "Đi tới", title: "Kích Hoạt Windows / Office", keys: "Ctrl+3", keywords: "activate kich hoat windows office mas" },
+    PaletteCmd { id: "tab3", group: "Đi tới", title: "Sau Cài Win — Tối ưu an toàn", keys: "Ctrl+4", keywords: "sau cai win tweak toi uu an toan restore" },
+    PaletteCmd { id: "tab4", group: "Đi tới", title: "Đăng Ký Học VNU", keys: "Ctrl+5", keywords: "vnu dang ky hoc lich bang lop" },
+    PaletteCmd { id: "theme", group: "Giao diện", title: "Đổi giao diện Sáng / Tối", keys: "Ctrl+D", keywords: "theme dark light sang toi giao dien" },
+    PaletteCmd { id: "motion", group: "Giao diện", title: "Bật / tắt Giảm chuyển động", keys: "", keywords: "motion animation reduce giam chuyen dong" },
+    PaletteCmd { id: "sidebar", group: "Giao diện", title: "Thu gọn / mở rộng thanh bên", keys: "Ctrl+B", keywords: "sidebar collapse expand thanh ben" },
+    PaletteCmd { id: "settings", group: "Cài đặt", title: "Mở / đóng bảng Cài đặt", keys: "", keywords: "settings cai dat tray notifications thong bao" },
+    PaletteCmd { id: "check_update", group: "Cập nhật", title: "Kiểm tra bản cập nhật", keys: "", keywords: "update cap nhat phien ban github" },
+    PaletteCmd { id: "save_log", group: "Tiện ích", title: "Lưu nhật ký ra file", keys: "Ctrl+S", keywords: "log save luu nhat ky export" },
+    PaletteCmd { id: "hide", group: "Tiện ích", title: "Ẩn xuống system tray", keys: "", keywords: "tray hide an xuong khay" },
+    PaletteCmd { id: "refresh_restore", group: "Tiện ích", title: "Tải lại điểm khôi phục", keys: "", keywords: "restore point khoi phuc diem" },
+    PaletteCmd { id: "reload_backend", group: "Tiện ích", title: "Kiểm tra lại backend & trạng thái", keys: "", keywords: "backend ping status trang thai kiem tra" },
+    PaletteCmd { id: "close", group: "Trợ giúp", title: "Đóng bảng lệnh", keys: "Esc", keywords: "close dong thoat bang lenh" },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Success,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+struct Toast {
+    id: u64,
+    kind: ToastKind,
+    title: String,
+    body: String,
+    born: Instant,
+}
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -333,6 +392,20 @@ enum Message {
     DeleteRestorePoint,
     CloseRequested(iced::window::Id),
     Tick,
+    MotionTick,
+    SidebarToggle,
+    ToggleReduceMotion,
+    PaletteOpen,
+    PaletteClose,
+    PaletteQuery(String),
+    PaletteMove(i32),
+    PaletteExecute,
+    PaletteCommand(&'static str),
+    PaletteAnim(AnimEvent<f32>),
+    TabAnim(AnimEvent<f32>),
+    ToastDismiss(u64),
+    ToggleNotes,
+    DismissOverlay,
 }
 
 #[derive(Debug, Clone)]
@@ -473,6 +546,20 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
+    // Motion system / v2.12.0
+    boot_ready: bool,
+    boot_at: Instant,
+    reduce_motion: bool,
+    sidebar_collapsed: bool,
+    tab_fade: Animated<f32>,
+    palette_open: bool,
+    palette_query: String,
+    palette_index: usize,
+    palette_progress: Animated<f32>,
+    palette_focus_due: Option<Instant>,
+    toasts: Vec<Toast>,
+    toast_seq: u64,
+    show_notes: bool,
 }
 
 impl Default for App {
@@ -539,6 +626,26 @@ impl Default for App {
             vnu_pw: String::new(),
             vnu_html_path: String::new(),
             vnu_report: String::new(),
+            boot_ready: false,
+            boot_at: Instant::now(),
+            reduce_motion: false,
+            sidebar_collapsed: false,
+            tab_fade: Animated::transition(
+                1.0,
+                iced_anim::transition::Easing::EASE_OUT
+                    .with_duration(Duration::from_millis(MOTION_BASE_MS)),
+            ),
+            palette_open: false,
+            palette_query: String::new(),
+            palette_index: 0,
+            palette_progress: Animated::spring(
+                0.0,
+                Motion::SNAPPY.with_duration(Duration::from_millis(MOTION_SLOW_MS)),
+            ),
+            palette_focus_due: None,
+            toasts: Vec::new(),
+            toast_seq: 0,
+            show_notes: false,
         }
     }
 }
@@ -566,6 +673,9 @@ impl App {
             .to_string();
         app.tray_close = st["tray_close"].as_bool().unwrap_or(false);
         app.notifications = st["notifications"].as_bool().unwrap_or(true);
+        app.sidebar_collapsed = st["sidebar_collapsed"].as_bool().unwrap_or(false);
+        app.reduce_motion = st["reduce_motion"].as_bool().unwrap_or(false);
+        REDUCE_MOTION.store(app.reduce_motion, Ordering::Relaxed);
         app.download_queue = load_queue();
         app.download_history = load_history();
         let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
@@ -600,6 +710,8 @@ impl App {
             "sub_langs": self.sub_langs,
             "tray_close": self.tray_close,
             "notifications": self.notifications,
+            "sidebar_collapsed": self.sidebar_collapsed,
+            "reduce_motion": self.reduce_motion,
             "window": {
                 "w": self.win_size.0,
                 "h": self.win_size.1,
@@ -633,6 +745,103 @@ impl App {
     fn notify(&self, title: &str, body: &str) {
         if self.notifications {
             tray::notify(title, body);
+        }
+    }
+
+    fn toast(&mut self, kind: ToastKind, title: impl Into<String>, body: impl Into<String>) {
+        self.toast_seq = self.toast_seq.wrapping_add(1);
+        self.toasts.push(Toast {
+            id: self.toast_seq,
+            kind,
+            title: title.into(),
+            body: body.into(),
+            born: Instant::now(),
+        });
+        if self.toasts.len() > 4 {
+            let excess = self.toasts.len() - 4;
+            self.toasts.drain(0..excess);
+        }
+    }
+
+    fn open_palette(&mut self) {
+        self.palette_open = true;
+        self.palette_query.clear();
+        self.palette_index = 0;
+        self.palette_progress.update(AnimEvent::SettleAt(0.0));
+        self.palette_progress.update(AnimEvent::Target(1.0));
+        // Focus ngay khi widget vừa được dựng; thêm nhịp retry sau ~60ms cho chắc.
+        self.palette_focus_due = Some(Instant::now() + Duration::from_millis(60));
+    }
+
+    fn close_palette(&mut self) {
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_index = 0;
+        self.palette_focus_due = None;
+    }
+
+    fn palette_move(&mut self, delta: i32) {
+        let len = palette_filter(&self.palette_query).len();
+        if len == 0 {
+            self.palette_index = 0;
+        } else {
+            let cur = self.palette_index.min(len - 1) as i32;
+            self.palette_index = (cur + delta).rem_euclid(len as i32) as usize;
+        }
+    }
+
+    fn run_command(&mut self, id: &'static str) {
+        match id {
+            "tab0" => {
+                let _ = self.update(Message::Tab(0));
+            }
+            "tab1" => {
+                let _ = self.update(Message::Tab(1));
+            }
+            "tab2" => {
+                let _ = self.update(Message::Tab(2));
+            }
+            "tab3" => {
+                let _ = self.update(Message::Tab(3));
+            }
+            "tab4" => {
+                let _ = self.update(Message::Tab(4));
+            }
+            "theme" => {
+                let _ = self.update(Message::ToggleTheme);
+            }
+            "motion" => {
+                let _ = self.update(Message::ToggleReduceMotion);
+            }
+            "sidebar" => {
+                let _ = self.update(Message::SidebarToggle);
+            }
+            "settings" => {
+                let _ = self.update(Message::ToggleSettingsPanel);
+            }
+            "check_update" => {
+                let _ = self.update(Message::CheckUpdate);
+            }
+            "save_log" => {
+                let _ = self.update(Message::SaveLog);
+                self.toast(ToastKind::Success, "Nhật ký", "Đã lưu file log vào Toolbox Downloads.");
+            }
+            "hide" => {
+                let _ = self.update(Message::HideToTray);
+            }
+            "refresh_restore" => {
+                let _ = self.update(Message::RefreshRestorePoints);
+                self.toast(ToastKind::Info, "Điểm khôi phục", "Đang tải lại danh sách…");
+            }
+            "reload_backend" => {
+                if self.start_backend("ping", json!({})) {
+                    self.detail = "Đang kiểm tra backend…".into();
+                    self.toast(ToastKind::Info, "Backend", "Đang kiểm tra kết nối Python…");
+                } else {
+                    self.toast(ToastKind::Warn, "Backend", "Đang có tác vụ chạy — thử lại sau.");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -904,6 +1113,11 @@ impl App {
                             self.push_log(format!("✓ Đã là bản mới nhất (v{latest})."));
                             self.detail = "Đã là bản mới nhất.".into();
                         }
+                        self.toast(
+                            ToastKind::Success,
+                            "Cập nhật",
+                            format!("Đã là bản mới nhất (v{latest})."),
+                        );
                     } else {
                         let err = v["error"].as_str().unwrap_or("thất bại");
                         self.push_log(format!("❌ Cập nhật thất bại: {err}"));
@@ -911,6 +1125,7 @@ impl App {
                         if self.update_latest.is_some() {
                             self.show_update_notes = true;
                         }
+                        self.toast(ToastKind::Error, "Cập nhật thất bại", err.to_string());
                     }
                 } else if ok {
                     self.progress = 100.0;
@@ -943,13 +1158,26 @@ impl App {
                         }
                         _ => "✓ Hoàn tất.".to_string(),
                     };
-                    self.push_log(msg);
+                    self.push_log(msg.clone());
                     self.detail = "Hoàn tất.".into();
                     if pending == Some("download_start") {
                         if let Some(job) = self.current_job.clone() {
                             self.add_history("ok", &job);
                             self.notify("Toolbox", &format!("Tải xong: {}", job.label));
                         }
+                    }
+                    if matches!(
+                        pending,
+                        Some("download_start")
+                            | Some("app_download")
+                            | Some("office_download")
+                            | Some("activate")
+                    ) {
+                        self.toast(
+                            ToastKind::Success,
+                            "Hoàn tất",
+                            msg.trim_start_matches("✓ ").to_string(),
+                        );
                     }
                 } else {
                     let err = v["error"].as_str().unwrap_or("thất bại");
@@ -976,6 +1204,18 @@ impl App {
                             self.notify("Toolbox", &format!("Tải lỗi: {}", job.label));
                         }
                     }
+                    if self.cancelling_download && pending == Some("download_start") {
+                        self.toast(ToastKind::Info, "Đã hủy tải", "Đã dừng và dọn file tạm.");
+                    } else if matches!(
+                        pending,
+                        Some("download_start")
+                            | Some("app_download")
+                            | Some("office_download")
+                            | Some("activate")
+                    ) {
+                        let short: String = err.chars().take(120).collect();
+                        self.toast(ToastKind::Error, "Có lỗi", short);
+                    }
                 }
             }
             _ => {}
@@ -986,8 +1226,13 @@ impl App {
         let data = &v["data"];
         let pending = self.pending;
         if v["ok"].as_bool() == Some(false) {
-            let err = v["error"].as_str().unwrap_or(raw);
+            let err = v["error"].as_str().unwrap_or(raw).to_string();
             self.push_log(format!("❌ {err}"));
+            if pending == Some("ping") {
+                self.boot_ready = true;
+            }
+            let short: String = err.chars().take(140).collect();
+            self.toast(ToastKind::Error, "Lỗi tác vụ", short);
             return;
         }
         match pending {
@@ -995,11 +1240,24 @@ impl App {
                 let ver = data["version"].as_str().unwrap_or("?").to_string();
                 self.backend_version = format!("Python {ver}");
                 self.backend_ok = true;
+                self.boot_ready = true;
                 self.is_admin = data["admin"].as_bool().unwrap_or(false);
                 self.push_log(format!(
                     "✓ Kết nối backend Python {ver} ({})",
                     if self.is_admin { "Admin" } else { "quyền thường" }
                 ));
+                self.toast(
+                    ToastKind::Success,
+                    "Backend sẵn sàng",
+                    format!(
+                        "Python {ver} · {}",
+                        if self.is_admin {
+                            "quyền Admin"
+                        } else {
+                            "quyền thường"
+                        }
+                    ),
+                );
             }
             Some("windows_status") => {
                 self.win_known = true;
@@ -1105,6 +1363,22 @@ impl App {
                         if is_undo { "Hoàn tác tweak" } else { "Áp dụng tweak" },
                         if self.is_admin { "" } else { " — cần chạy app bằng quyền Admin" }
                     ));
+                    if fail_n == 0 {
+                        self.toast(
+                            ToastKind::Success,
+                            if is_undo { "Hoàn tác tweak" } else { "Tối ưu an toàn" },
+                            format!(
+                                "{ok_n} mục thành công{}.",
+                                if self.is_admin { "" } else { " (thiếu quyền Admin)" }
+                            ),
+                        );
+                    } else {
+                        self.toast(
+                            ToastKind::Warn,
+                            if is_undo { "Hoàn tác tweak" } else { "Tối ưu an toàn" },
+                            format!("{ok_n} thành công, {fail_n} lỗi — xem nhật ký."),
+                        );
+                    }
                 }
             }
             Some("probe") => {
@@ -1210,6 +1484,7 @@ impl App {
                     if manual {
                         self.push_log(format!("❌ Kiểm tra cập nhật lỗi: {err}"));
                         self.detail = "Không kiểm tra được cập nhật.".into();
+                        self.toast(ToastKind::Error, "Kiểm tra cập nhật lỗi", err.to_string());
                     }
                 } else {
                     let info = &data["info"];
@@ -1226,6 +1501,11 @@ impl App {
                         ));
                         self.detail = format!("Có bản mới v{latest} — bấm để xem ghi chú.");
                         self.notify("Toolbox", &format!("Có bản mới v{latest}"));
+                        self.toast(
+                            ToastKind::Info,
+                            format!("Có bản mới v{latest}"),
+                            "Bấm Kiểm tra cập nhật để xem ghi chú & cài đặt.",
+                        );
                     } else {
                         self.update_latest = None;
                         self.update_notes.clear();
@@ -1233,6 +1513,11 @@ impl App {
                         if manual {
                             self.push_log(format!("✓ Đã là bản mới nhất (v{current})."));
                             self.detail = "Đã là bản mới nhất.".into();
+                            self.toast(
+                                ToastKind::Success,
+                                "Cập nhật",
+                                format!("Đã là bản mới nhất (v{current})."),
+                            );
                         }
                     }
                 }
@@ -1276,6 +1561,7 @@ impl App {
                     .to_string();
                 self.push_log(format!("❌ Bridge Python: {msg}"));
                 self.detail = "Bridge Python gặp lỗi — thử lại.".into();
+                self.toast(ToastKind::Error, "Bridge Python", msg);
                 worker_done = true;
             } else if line.starts_with('{') {
                 self.handle_json(&line);
@@ -1295,6 +1581,9 @@ impl App {
         }
         if worker_done {
             let finished = self.pending;
+            if finished == Some("ping") {
+                self.boot_ready = true;
+            }
             let was_cancel =
                 self.cancelling_download && finished == Some("download_start");
             self.busy = false;
@@ -1366,11 +1655,30 @@ impl App {
             Subscription::none()
         };
         let close = iced::window::close_requests().map(Message::CloseRequested);
-        let keys = iced::keyboard::listen().map(keyboard_shortcut);
+        // Dùng listen_with để phím tắt vẫn ăn kể cả khi text_input đang giữ focus (text_input "capture" Esc/Enter/mũi tên).
+        let keys = if state.palette_open {
+            iced::event::listen_with(palette_listener)
+        } else {
+            iced::event::listen_with(global_listener)
+        };
         let win_events = iced::window::events().map(|(_id, ev)| Message::WindowEvent(ev));
         let auto_update =
             iced::time::every(Duration::from_secs(6 * 3600)).map(|_| Message::AutoUpdateTick);
-        let watch = iced::time::every(Duration::from_millis(600)).map(|_| Message::WindowWatch);
+        // Chỉ poll tray khi bật "thu nhỏ xuống tray" — tắt thì không redraw định kỳ (idle ~0% CPU).
+        let watch = if state.tray_close {
+            iced::time::every(Duration::from_millis(600)).map(|_| Message::WindowWatch)
+        } else {
+            Subscription::none()
+        };
+        // Chỉ tick khi skeleton/toast/focus palette đang chờ (tự tắt khi rảnh → 0 CPU).
+        let motion_tick = if !state.boot_ready
+            || !state.toasts.is_empty()
+            || state.palette_focus_due.is_some()
+        {
+            iced::time::every(Duration::from_millis(33)).map(|_| Message::MotionTick)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
             tick,
             probe_tick,
@@ -1379,13 +1687,20 @@ impl App {
             win_events,
             auto_update,
             watch,
+            motion_tick,
         ])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tab(i) => {
-                self.tab = i.min(4);
+                let next = i.min(4);
+                if next != self.tab {
+                    self.tab = next;
+                    // Crossfade + trượt nhẹ nội dung tab (iced_anim, tôn trọng Giảm chuyển động).
+                    self.tab_fade.update(AnimEvent::SettleAt(0.0));
+                    self.tab_fade.update(AnimEvent::Target(1.0));
+                }
                 if self.tab == 2 && !self.busy && !self.win_known {
                     self.start_backend("windows_status", json!({}));
                 }
@@ -1957,33 +2272,260 @@ impl App {
             }
             Message::SaveLog => self.save_log_export(),
             Message::Tick => self.on_tick(),
+            Message::MotionTick => {
+                self.toasts
+                    .retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
+                if let Some(due) = self.palette_focus_due {
+                    if Instant::now() >= due {
+                        self.palette_focus_due = None;
+                        if self.palette_open {
+                            return iced::widget::operation::focus(iced::widget::Id::new(
+                                "palette-input",
+                            ));
+                        }
+                    }
+                }
+            }
+            Message::SidebarToggle => {
+                self.sidebar_collapsed = !self.sidebar_collapsed;
+                self.save_settings();
+                self.push_log(if self.sidebar_collapsed {
+                    "• Đã thu gọn thanh bên (Ctrl+B để mở lại)."
+                } else {
+                    "• Đã mở rộng thanh bên (Ctrl+B để thu gọn)."
+                });
+            }
+            Message::ToggleReduceMotion => {
+                self.reduce_motion = !self.reduce_motion;
+                REDUCE_MOTION.store(self.reduce_motion, Ordering::Relaxed);
+                self.save_settings();
+                if self.reduce_motion {
+                    self.toast(
+                        ToastKind::Info,
+                        "Giảm chuyển động: BẬT",
+                        "Tắt animation và hiệu ứng chuyển cảnh.",
+                    );
+                    self.push_log("• Đã bật Giảm chuyển động.");
+                } else {
+                    self.toast(
+                        ToastKind::Info,
+                        "Giảm chuyển động: TẮT",
+                        "Đã bật lại animation mượt.",
+                    );
+                    self.push_log("• Đã tắt Giảm chuyển động.");
+                }
+            }
+            Message::PaletteOpen => {
+                if self.palette_open {
+                    self.close_palette();
+                } else {
+                    self.open_palette();
+                    return iced::widget::operation::focus(iced::widget::Id::new("palette-input"));
+                }
+            }
+            Message::PaletteClose => self.close_palette(),
+            Message::PaletteQuery(q) => {
+                self.palette_query = q;
+                self.palette_index = 0;
+            }
+            Message::PaletteMove(d) => self.palette_move(d),
+            Message::PaletteExecute => {
+                let results = palette_filter(&self.palette_query);
+                if let Some(cmd) = results
+                    .get(self.palette_index.min(results.len().saturating_sub(1)))
+                    .copied()
+                {
+                    self.close_palette();
+                    self.run_command(cmd.id);
+                } else {
+                    self.toast(ToastKind::Warn, "Bảng lệnh", "Không có lệnh nào khớp.");
+                }
+            }
+            Message::PaletteCommand(id) => {
+                self.close_palette();
+                self.run_command(id);
+            }
+            Message::PaletteAnim(ev) => self.palette_progress.update(ev),
+            Message::TabAnim(ev) => self.tab_fade.update(ev),
+            Message::ToastDismiss(id) => self.toasts.retain(|t| t.id != id),
+            Message::ToggleNotes => self.show_notes = !self.show_notes,
+            Message::DismissOverlay => {
+                if self.show_settings {
+                    self.show_settings = false;
+                } else if self.confirm_action.take().is_some() {
+                    self.push_log("• Đã huỷ thao tác.");
+                }
+            }
         }
         Task::none()
     }
 
     // ── View ───────────────────────────────────────────────────────────────
     fn view(&self) -> Element<'_, Message> {
-        let body: Element<'_, Message> = match self.tab {
+        let body: Element<'_, Message> = if !self.boot_ready {
+            self.skeleton_view()
+        } else {
+            MotionView::new(
+                &self.tab_fade,
+                self.tab_body(self.tab, *self.tab_fade.value()),
+            )
+            .on_update(Message::TabAnim)
+            .disabled(reduce_motion())
+            .into()
+        };
+        let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
+        if let Some(banner) = self.update_banner() {
+            cols.push(banner);
+        }
+        cols.push(container(body).height(Length::Fill).into());
+        let main = container(column(cols).spacing(12))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding([16, 22])
+            .style(main_style);
+        let base: Element<'_, Message> = row![self.view_sidebar(), main].into();
+        // Luôn giữ đủ 4 lớp theo thứ tự cố định: base · settings · toast · palette.
+        // Fixed slots: bỏ lớp giữa không làm đổi index của text_input trong palette (mất focus).
+        let empty = || -> Element<'_, Message> {
+            space::horizontal()
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        };
+        let settings_slot: Element<'_, Message> = if self.show_settings {
+            self.settings_overlay()
+        } else {
+            empty()
+        };
+        let toast_slot: Element<'_, Message> = if self.toasts.is_empty() {
+            empty()
+        } else {
+            self.toast_layer()
+        };
+        let palette_slot: Element<'_, Message> = if self.palette_open {
+            self.palette_overlay()
+        } else {
+            empty()
+        };
+        stack(vec![base, settings_slot, toast_slot, palette_slot])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    // Nội dung tab + crossfade/trượt nhẹ theo tiến độ iced_anim (t: 0 → 1).
+    fn tab_body(&self, tab: usize, t: f32) -> Element<'_, Message> {
+        let content: Element<'_, Message> = match tab {
             0 => self.view_download(),
             1 => self.view_apps(),
             2 => self.view_activate(),
             3 => self.view_tweaks(),
             _ => self.view_vnu(),
         };
-        let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
-        if let Some(banner) = self.update_banner() {
-            cols.push(banner);
-        }
-        if let Some(banner) = self.settings_banner() {
-            cols.push(banner);
-        }
-        cols.push(container(body).height(Length::Fill).into());
-        let main = container(column(cols).spacing(10))
+        let eased = ease_out_cubic(t);
+        let y = (1.0 - eased) * 10.0;
+        let veil = container(space::horizontal())
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding([18, 22])
-            .style(main_style);
-        row![self.view_sidebar(), main].into()
+            .style(move |_| container::Style {
+                background: Some(with_alpha(pal().bg_top, (1.0 - eased) * 0.85).into()),
+                ..Default::default()
+            });
+        stack(vec![
+            container(content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(Padding {
+                    top: y,
+                    ..Padding::ZERO
+                })
+                .into(),
+            veil.into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    // Skeleton shimmer khi backend còn khởi động (boot_ready = false).
+    fn skeleton_view(&self) -> Element<'_, Message> {
+        let elapsed = self.boot_at.elapsed().as_secs_f32();
+        let pulse = 0.5 + 0.5 * (elapsed * 5.5).sin();
+        let base = pal().card_hi;
+        let hi = mix(base, pal().border_strong, 0.10 + 0.30 * pulse);
+        let bar = |w: Length, h: f32, c: Color| -> Element<'static, Message> {
+            container(space::horizontal())
+                .width(w)
+                .height(Length::Fixed(h))
+                .style(move |_| container::Style {
+                    background: Some(c.into()),
+                    border: Border {
+                        radius: 7.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .into()
+        };
+        let left = card(column![
+            bar(Length::Fixed(96.0), 10.0, hi),
+            bar(Length::Fixed(240.0), 18.0, hi),
+            bar(Length::Fill, 38.0, hi),
+            row![
+                bar(Length::Fixed(84.0), 30.0, hi),
+                bar(Length::Fixed(84.0), 30.0, hi),
+            ]
+            .spacing(8),
+            bar(Length::Fill, 14.0, hi),
+            bar(Length::FillPortion(4), 14.0, hi),
+            bar(Length::Fill, 14.0, hi),
+            row![
+                bar(Length::Fixed(120.0), 36.0, hi),
+                bar(Length::Fixed(110.0), 36.0, hi),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12));
+        let right = card(column![
+            bar(Length::Fixed(90.0), 10.0, hi),
+            row![
+                bar(Length::Fixed(130.0), 22.0, hi),
+                space::horizontal(),
+                bar(Length::Fixed(52.0), 22.0, hi),
+            ],
+            bar(Length::Fill, 8.0, hi),
+            bar(Length::Fixed(190.0), 11.0, hi),
+            bar(Length::Fixed(120.0), 11.0, hi),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            bar(Length::Fixed(80.0), 10.0, hi),
+            bar(Length::Fill, 11.0, hi),
+            bar(Length::FillPortion(5), 11.0, hi),
+            bar(Length::FillPortion(3), 11.0, hi),
+        ]
+        .spacing(11));
+        column![
+            row![
+                text("Đang khởi động backend…")
+                    .size(13)
+                    .color(pal().muted)
+                    .font(bold()),
+                space::horizontal(),
+                btn_small_secondary("Bảng lệnh  Ctrl+K", Message::PaletteOpen),
+            ]
+            .align_y(iced::Center),
+            row![
+                container(left).width(Length::FillPortion(3)),
+                container(right).width(Length::FillPortion(2)),
+            ]
+            .spacing(14)
+            .height(Length::Fill),
+        ]
+        .spacing(12)
+        .height(Length::Fill)
+        .into()
     }
 
     fn update_banner(&self) -> Option<Element<'_, Message>> {
@@ -2027,94 +2569,447 @@ impl App {
         .spacing(8)))
     }
 
-    fn settings_banner(&self) -> Option<Element<'_, Message>> {
-        if !self.show_settings {
-            return None;
-        }
-        Some(card(column![
-            row![
-                label_colored("CÀI ĐẶT", pal().primary),
-                space::horizontal(),
-                btn_small_secondary("Đóng", Message::ToggleSettingsPanel),
+    // Settings dạng drawer trượt bên phải (không đẩy nội dung, không nhảy layout).
+    fn settings_overlay(&self) -> Element<'_, Message> {
+        let backdrop = mouse_area(
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgba(0.02, 0.03, 0.06, 0.32).into()),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::ToggleSettingsPanel);
+
+        let drawer = container(
+            column![
+                row![
+                    label_colored("CÀI ĐẶT", pal().primary),
+                    space::horizontal(),
+                    btn_tiny("✕", Message::ToggleSettingsPanel),
+                ]
+                .align_y(iced::Center),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                field_label("HÀNH VI"),
+                opt_check(
+                    "Đóng / thu nhỏ cửa sổ xuống system tray",
+                    self.tray_close,
+                    Message::ToggleTrayClose,
+                ),
+                opt_check(
+                    "Hiện thông báo khi tải xong / lỗi / có bản mới",
+                    self.notifications,
+                    Message::ToggleNotifications,
+                ),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                field_label("GIAO DIỆN & CHUYỂN ĐỘNG"),
+                opt_check(
+                    "Giảm chuyển động (tắt animation, chuyển cảnh tức thì)",
+                    self.reduce_motion,
+                    Message::ToggleReduceMotion,
+                ),
+                row![
+                    btn_small_secondary(
+                        if self.dark_theme {
+                            "Giao diện sáng (Ctrl+D)"
+                        } else {
+                            "Giao diện tối (Ctrl+D)"
+                        },
+                        Message::ToggleTheme,
+                    ),
+                    btn_small_secondary("Bảng lệnh (Ctrl+K)", Message::PaletteOpen),
+                ]
+                .spacing(6),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                field_label("PHÍM TẮT"),
+                shortcut_row("Ctrl+K", "Mở bảng lệnh"),
+                shortcut_row("Ctrl+B", "Thu gọn / mở thanh bên"),
+                shortcut_row("Ctrl+D", "Đổi giao diện sáng / tối"),
+                shortcut_row("Ctrl+1…5", "Chuyển nhanh 5 tab"),
+                shortcut_row("Ctrl+S", "Lưu nhật ký ra file"),
+                shortcut_row("Esc", "Đóng bảng lệnh / drawer"),
+                space::vertical(),
+                text(format!("Toolbox v{} · backend {}", APP_VERSION, self.backend_version))
+                    .size(11)
+                    .color(pal().dim),
             ]
-            .align_y(iced::Center),
-            opt_check(
-                "Đóng / thu nhỏ cửa sổ xuống system tray",
-                self.tray_close,
-                Message::ToggleTrayClose,
-            ),
-            opt_check(
-                "Hiện thông báo khi tải xong / lỗi / có bản mới",
-                self.notifications,
-                Message::ToggleNotifications,
-            ),
-        ]
-        .spacing(8)))
+            .spacing(10),
+        )
+        .width(Length::Fixed(380.0))
+        .height(Length::Fill)
+        .padding(20)
+        .style(drawer_style);
+
+        stack(vec![
+            backdrop.into(),
+            container(opaque(drawer))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right)
+                .into(),
+        ])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
-        let nav: Vec<Element<'_, Message>> = (0..5)
-            .map(|i| nav_button(NAV_CODES[i], NAV_LABELS[i], i, self.tab))
-            .collect();
-        let update_label = match &self.update_latest {
-            Some(lat) => format!("⬆ Có bản mới v{lat}"),
-            None => "Kiểm tra cập nhật".to_string(),
+        let target = if self.sidebar_collapsed {
+            SIDEBAR_W_COLLAPSED
+        } else {
+            SIDEBAR_W
         };
-        let footer = container(
+        let motion = if reduce_motion() {
+            Motion::INSTANT
+        } else {
+            Motion::SMOOTH
+                .with_duration(Duration::from_millis(240))
+                .with_damping(0.92)
+        };
+        let this = self;
+        AnimationBuilder::new(target, move |w| this.sidebar_at(w))
+            .animates_layout(true)
+            .animation(motion)
+            .disabled(reduce_motion())
+            .into()
+    }
+
+    // Thanh bên "quiet chrome": ít viền, ít nút, footer gọn — nội dung chính nổi bật.
+    fn sidebar_at(&self, width: f32) -> Element<'_, Message> {
+        let collapsed = self.sidebar_collapsed;
+        let logo_side = if collapsed { 32.0 } else { 34.0 };
+        let logo = image(LOGO_MARK.clone())
+            .width(Length::Fixed(logo_side))
+            .height(Length::Fixed(logo_side))
+            .content_fit(iced::ContentFit::Contain);
+        let header: Element<'_, Message> = if collapsed {
+            column![logo, btn_tiny("»", Message::SidebarToggle)]
+                .spacing(6)
+                .align_x(iced::alignment::Horizontal::Center)
+                .into()
+        } else {
+            row![
+                logo,
+                column![
+                    text("Toolbox").size(16).color(pal().text).font(bold()),
+                    text(format!("v{}", APP_VERSION))
+                        .size(11)
+                        .color(pal().dim),
+                ]
+                .spacing(0),
+                space::horizontal(),
+                btn_tiny("«", Message::SidebarToggle),
+            ]
+            .spacing(8)
+            .align_y(iced::Center)
+            .into()
+        };
+        let nav: Vec<Element<'_, Message>> = (0..5)
+            .map(|i| nav_button(NAV_CODES[i], NAV_LABELS[i], i, self.tab, collapsed))
+            .collect();
+        let nav_hint: Element<'_, Message> = if collapsed {
+            space::vertical().height(Length::Fixed(6.0)).into()
+        } else {
+            container(label("ĐIỀU HƯỚNG")).padding([18, 4]).into()
+        };
+
+        let footer: Element<'_, Message> = if collapsed {
             column![
-                text("ENGINE").size(11).color(pal().primary).font(bold()),
-                text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.10.0 · {}", self.backend_version))
-                    .size(11)
-                    .color(pal().dim),
+                btn_small_secondary("Lệnh", Message::PaletteOpen),
                 btn_small_secondary(
-                    if self.dark_theme {
-                        "Giao diện sáng (Ctrl+D)"
-                    } else {
-                        "Giao diện tối (Ctrl+D)"
-                    },
+                    if self.dark_theme { "Sáng" } else { "Tối" },
                     Message::ToggleTheme,
                 ),
-                btn_small_secondary(&update_label, Message::CheckUpdate),
-                btn_small_secondary("Ẩn xuống tray", Message::HideToTray),
-                btn_small_secondary("Cài đặt", Message::ToggleSettingsPanel),
-                text("Ctrl+1…5 chuyển tab · Ctrl+S lưu log")
-                    .size(11)
+                btn_small_secondary("Cài", Message::ToggleSettingsPanel),
+                btn_small_secondary("Ẩn", Message::HideToTray),
+            ]
+            .spacing(5)
+            .align_x(iced::alignment::Horizontal::Center)
+            .into()
+        } else {
+            let update_label = match &self.update_latest {
+                Some(lat) => format!("⬆ Bản mới v{lat}"),
+                None => "Kiểm tra cập nhật".to_string(),
+            };
+            column![
+                row![
+                    btn_small_secondary(
+                        if self.dark_theme {
+                            "Giao diện sáng"
+                        } else {
+                            "Giao diện tối"
+                        },
+                        Message::ToggleTheme,
+                    ),
+                    btn_small_secondary("Cài đặt", Message::ToggleSettingsPanel),
+                ]
+                .spacing(4),
+                row![
+                    btn_small_secondary(&update_label, Message::CheckUpdate),
+                    btn_small_secondary("Ẩn tray", Message::HideToTray),
+                ]
+                .spacing(4),
+                text("Ctrl+K bảng lệnh · Ctrl+B thu gọn")
+                    .size(10)
                     .color(pal().dim),
             ]
-            .spacing(5),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(inner_card_style);
+            .spacing(6)
+            .into()
+        };
 
         container(
             column![
-                row![
-                    image(LOGO_MARK.clone())
-                        .width(Length::Fixed(38.0))
-                        .height(Length::Fixed(38.0))
-                        .content_fit(iced::ContentFit::Contain),
-                    column![
-                        text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.10.0").size(11).color(pal().dim),
-                    ]
-                    .spacing(0),
-                ]
-                .spacing(10)
-                .align_y(iced::Center),
-                container(label("ĐIỀU HƯỚNG")).padding([18, 4]),
-                column(nav).spacing(3),
+                header,
+                nav_hint,
+                column(nav).spacing(2),
                 space::vertical(),
                 footer,
             ]
             .spacing(2),
         )
-        .width(Length::Fixed(232.0))
+        .width(Length::Fixed(width))
         .height(Length::Fill)
-        .padding(14)
+        .padding(if collapsed { 8 } else { 14 })
         .style(sidebar_style)
         .into()
+    }
+
+    // Lớp toast stack (góc dưới-phải): trượt vào từ phải, mờ dần khi hết hạn — không che header.
+    fn toast_layer(&self) -> Element<'_, Message> {
+        let now = Instant::now();
+        let mut items: Vec<Element<'_, Message>> = Vec::new();
+        for t in self.toasts.iter() {
+            let age = now.saturating_duration_since(t.born).as_secs_f32();
+            let enter = ease_out_cubic(age / 0.22);
+            let exit = if age > 3.85 {
+                1.0 - ease_out_cubic((age - 3.85) / 0.35)
+            } else {
+                1.0
+            };
+            let tt = (enter * exit).clamp(0.0, 1.0);
+            let (icon, kc) = match t.kind {
+                ToastKind::Success => ("✓", pal().success),
+                ToastKind::Warn => ("!", pal().warn),
+                ToastKind::Error => ("✕", pal().danger),
+                ToastKind::Info => ("i", pal().accent),
+            };
+            let bg = mix(pal().bg_bottom, pal().card, tt);
+            let fg = mix(pal().bg_bottom, pal().text, tt);
+            let muted = mix(pal().bg_bottom, pal().muted, tt);
+            let border_col = with_alpha(kc, 0.55 * tt);
+            let icon_bg = with_alpha(kc, tt);
+            let icon_fg = mix(pal().bg_bottom, Color::WHITE, tt);
+            let card_el = container(
+                row![
+                    container(
+                        text(icon)
+                            .size(12)
+                            .color(icon_fg)
+                            .font(bold())
+                    )
+                    .width(22)
+                    .height(22)
+                    .center_x(22)
+                    .center_y(22)
+                    .style(move |_| container::Style {
+                        background: Some(icon_bg.into()),
+                        border: Border {
+                            radius: 99.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                    column![
+                        text(t.title.clone()).size(12).color(fg).font(bold()),
+                        text(t.body.clone()).size(11).color(muted).line_height(1.3),
+                    ]
+                    .spacing(1)
+                    .width(Length::Fill),
+                    btn_tiny("✕", Message::ToastDismiss(t.id)),
+                ]
+                .spacing(10)
+                .align_y(iced::Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fixed(350.0))
+            .style(move |_| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: border_col,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                shadow: Shadow {
+                    color: with_alpha(Color::BLACK, 0.20 * tt),
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 18.0,
+                },
+                ..Default::default()
+            });
+            let slide = container(card_el).padding(Padding {
+                right: (1.0 - enter) * 46.0,
+                ..Padding::ZERO
+            });
+            items.push(slide.into());
+        }
+        container(
+            column(items)
+                .spacing(8)
+                .width(Length::Fill)
+                .align_x(iced::alignment::Horizontal::Right),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding([16, 22])
+        .align_y(iced::alignment::Vertical::Bottom)
+        .into()
+    }
+
+    // Bảng lệnh Ctrl+K: overlay + spring mở (iced_anim), gõ không dấu vẫn tìm được.
+    fn palette_overlay(&self) -> Element<'_, Message> {
+        MotionView::new(&self.palette_progress, self.palette_body())
+            .on_update(Message::PaletteAnim)
+            .disabled(reduce_motion())
+            .into()
+    }
+
+    fn palette_body(&self) -> Element<'_, Message> {
+        let t = (*self.palette_progress.value()).clamp(0.0, 1.0);
+        let backdrop = mouse_area(
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(
+                        Color::from_rgba(0.02, 0.03, 0.06, 0.55 * t).into(),
+                    ),
+                    ..Default::default()
+                }),
+        )
+        .on_press(Message::PaletteClose);
+
+        let results = palette_filter(&self.palette_query);
+        let sel = self.palette_index.min(results.len().saturating_sub(1));
+        let mut rows: Vec<Element<'_, Message>> = Vec::new();
+        if results.is_empty() {
+            rows.push(
+                container(
+                    text("Không tìm thấy lệnh phù hợp — thử “tối ưu”, “sáng”, “cập nhật”…")
+                        .size(12)
+                        .color(pal().muted),
+                )
+                .padding([18, 10])
+                .into(),
+            );
+        } else {
+            for (i, cmd) in results.iter().enumerate() {
+                let is_sel = i == sel;
+                let key_el: Element<'static, Message> = if cmd.keys.is_empty() {
+                    space::horizontal().width(0).into()
+                } else {
+                    container(
+                        text(cmd.keys)
+                            .size(10)
+                            .color(if is_sel { pal().primary } else { pal().dim })
+                            .font(bold()),
+                    )
+                    .padding([3, 6])
+                    .style(kbd_style)
+                    .into()
+                };
+                let row_el = anim_button(
+                    row![
+                        container(
+                            text(cmd.group)
+                                .size(10)
+                                .color(if is_sel { pal().primary } else { pal().dim })
+                                .font(bold())
+                        )
+                        .width(Length::Fixed(84.0)),
+                        text(cmd.title)
+                            .size(13)
+                            .color(if is_sel {
+                                pal().text
+                            } else {
+                                pal().muted
+                            })
+                            .font(if is_sel { bold() } else { Font::default() }),
+                        space::horizontal(),
+                        key_el,
+                    ]
+                    .spacing(10)
+                    .align_y(iced::Center)
+                    .width(Length::Fill),
+                )
+                .on_press(Message::PaletteCommand(cmd.id))
+                .padding([8, 10])
+                .width(Length::Fill)
+                .style(move |_theme, status| palette_item_style(is_sel, status))
+                .animation(btn_motion())
+                .into();
+                rows.push(row_el);
+            }
+        }
+
+        let card = container(
+            column![
+                row![
+                    label_colored("BẢNG LỆNH", pal().primary),
+                    space::horizontal(),
+                    text("Ctrl+K hoặc Esc để đóng")
+                        .size(11)
+                        .color(pal().dim),
+                ]
+                .align_y(iced::Center),
+                text_input("Gõ lệnh: tối ưu, sáng/tối, cập nhật, thu gọn…", &self.palette_query)
+                    .id("palette-input")
+                    .on_input(Message::PaletteQuery)
+                    .padding([10, 12])
+                    .size(14)
+                    .style(input_style),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                column(rows).spacing(3),
+                container(space::horizontal())
+                    .width(Length::Fill)
+                    .height(Length::Fixed(1.0))
+                    .style(divider_style),
+                text("↑ ↓ chọn · Enter chạy · Esc đóng · gõ không dấu vẫn tìm được")
+                    .size(11)
+                    .color(pal().dim),
+            ]
+            .spacing(9),
+        )
+        .width(Length::Fixed(560.0))
+        .padding(14)
+        .style(move |_| palette_card_style(t));
+
+        let holder = container(opaque(card))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding {
+                top: 74.0 + (1.0 - t) * 20.0,
+                ..Padding::ZERO
+            })
+            .align_x(iced::alignment::Horizontal::Center)
+            .align_y(iced::alignment::Vertical::Top);
+
+        stack(vec![backdrop.into(), holder.into()])
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     }
 
     fn view_header(&self) -> Element<'_, Message> {
@@ -2508,14 +3403,40 @@ impl App {
         ]
         .spacing(7)
         .width(Length::FillPortion(1));
-        let tips = card(
-            row![notes_left, notes_right]
-                .spacing(18)
-                .width(Length::Fill),
-        );
+        // Ghi chú + thuật ngữ ẩn mặc định (progressive disclosure) để tab gọn, không phải cuộn.
+        let notes_toggle: Element<'_, Message> = if self.show_notes {
+            let tips = card(
+                row![notes_left, notes_right]
+                    .spacing(18)
+                    .width(Length::Fill),
+            );
+            column![
+                row![
+                    btn_small_secondary("Ẩn ghi chú & thuật ngữ", Message::ToggleNotes),
+                    text("5 mục — bấm để thu gọn")
+                        .size(11)
+                        .color(pal().dim),
+                ]
+                .spacing(10)
+                .align_y(iced::Center),
+                tips,
+            ]
+            .spacing(8)
+            .into()
+        } else {
+            row![
+                btn_small_secondary("Ghi chú & thuật ngữ (5 mục)", Message::ToggleNotes),
+                text("YouTube, FFmpeg, cookie, SponsorBlock, PO Token…")
+                    .size(11)
+                    .color(pal().dim),
+            ]
+            .spacing(10)
+            .align_y(iced::Center)
+            .into()
+        };
 
         self.two_col(
-            column![link_card, tips].spacing(14).into(),
+            column![link_card, notes_toggle].spacing(12).into(),
             self.view_activity(),
         )
     }
@@ -2545,15 +3466,26 @@ impl App {
 
         let count = self.apps.iter().filter(|x| **x).count();
         let apps_card = card(column![
-            label("ỨNG DỤNG CHÍNH THỨC"),
-            text("Tick ứng dụng cần tải — link lấy từ nguồn phát hành chính thức")
-                .size(13)
-                .color(pal().muted),
+            row![
+                column![
+                    label("ỨNG DỤNG CHÍNH THỨC"),
+                    text("Tick ứng dụng cần tải — link lấy từ nguồn phát hành chính thức")
+                        .size(12)
+                        .color(pal().muted),
+                ]
+                .spacing(4),
+                space::horizontal(),
+                text(format!("Đã chọn {count}/{}", APPS.len()))
+                    .size(12)
+                    .color(if count > 0 { pal().primary } else { pal().dim })
+                    .font(bold()),
+            ]
+            .align_y(iced::Center),
             row![
                 column(col1).spacing(14).width(Length::FillPortion(1)),
                 column(col2).spacing(14).width(Length::FillPortion(1)),
             ]
-            .spacing(18),
+            .spacing(20),
             container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
@@ -2563,26 +3495,23 @@ impl App {
                     format!("Tải & cài đã chọn ({count})"),
                     Message::DownloadApps
                 ),
-                btn_secondary("Chọn tất cả", Message::AppsSelectAll),
-                btn_secondary("Bỏ chọn", Message::AppsClear),
-                btn_secondary("Mở thư mục tải", Message::OpenAppsDir),
+                btn_small_secondary("Chọn tất cả", Message::AppsSelectAll),
+                btn_small_secondary("Bỏ chọn", Message::AppsClear),
+                space::horizontal(),
+                btn_small_secondary("Mở thư mục tải", Message::OpenAppsDir),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(iced::Center),
+            column![
+                tip_line("File cài đặt được tải về rồi chạy — chỉ tick ứng dụng bạn tin dùng."),
+                tip_line("EVKey tải dạng zip portable, giải nén và chạy bản x64."),
+                tip_line("App đã có sẵn trong thư mục tải sẽ được dùng lại, không tải trùng."),
+            ]
+            .spacing(5),
         ]
-        .spacing(12));
+        .spacing(14));
 
-        let note = card(column![
-            label("GHI CHÚ"),
-            tip_line("File cài đặt được tải về rồi chạy — chỉ tick ứng dụng bạn tin dùng."),
-            tip_line("EVKey tải dạng zip portable, giải nén và chạy bản x64."),
-            tip_line("App đã có sẵn trong thư mục tải sẽ được dùng lại, không tải trùng."),
-        ]
-        .spacing(8));
-
-        self.two_col(
-            column![apps_card, note].spacing(14).into(),
-            self.view_activity(),
-        )
+        self.two_col(column![apps_card].into(), self.view_activity())
     }
 
     fn view_activate(&self) -> Element<'_, Message> {
@@ -2652,7 +3581,7 @@ impl App {
                 "Kích hoạt Office 365/2019/2021/2024 qua Ohook",
                 "Kích hoạt Office",
                 Message::Activate("office"),
-                true,
+                false,
             ),
             action_row(
                 "Kích hoạt đồng thời Windows + Office",
@@ -2679,9 +3608,8 @@ impl App {
                     .spacing(10)
                     .align_y(iced::Center),
                 )
-                .padding([9, 11])
+                .padding([8, 2])
                 .width(Length::Fill)
-                .style(inner_card_style)
                 .into()
             })
             .collect();
@@ -2705,31 +3633,62 @@ impl App {
 
     fn view_tweaks(&self) -> Element<'_, Message> {
         let half = TWEAKS.len() / 2;
-        let note_left: Vec<Element<'_, Message>> = TWEAKS[..half]
-            .iter()
-            .map(|(_id, name)| tip_line(name))
-            .collect();
-        let note_right: Vec<Element<'_, Message>> = TWEAKS[half..]
-            .iter()
-            .map(|(_id, name)| tip_line(name))
-            .collect();
-        let notes = container(
-            column![
-                label_colored(
-                    &format!("GHI CHÚ: TỐI ƯU AN TOÀN GỒM {} MỤC", TWEAKS.len()),
-                    pal().primary
-                ),
-                row![
-                    column(note_left).spacing(5).width(Length::FillPortion(1)),
-                    column(note_right).spacing(5).width(Length::FillPortion(1)),
-                ]
-                .spacing(16),
+        let bullet = |s: &str| -> Element<'static, Message> {
+            row![
+                text("•").size(11).color(pal().dim),
+                text(s.to_string())
+                    .size(11)
+                    .color(pal().muted)
+                    .line_height(1.25),
             ]
-            .spacing(7),
-        )
-        .padding(12)
-        .width(Length::Fill)
-        .style(inner_card_style);
+            .spacing(6)
+            .into()
+        };
+        let note_left: Vec<Element<'_, Message>> = TWEAKS[..half].iter().map(|(_id, name)| bullet(name)).collect();
+        let note_right: Vec<Element<'_, Message>> = TWEAKS[half..].iter().map(|(_id, name)| bullet(name)).collect();
+        let notes = column![
+            field_label("GỒM 23 MỤC"),
+            row![
+                column(note_left).spacing(3).width(Length::FillPortion(1)),
+                column(note_right).spacing(3).width(Length::FillPortion(1)),
+            ]
+            .spacing(18),
+        ]
+        .spacing(6);
+
+        let tweak_card = card(column![
+            row![
+                label("TỐI ƯU AN TOÀN"),
+                space::horizontal(),
+                if self.is_admin {
+                    chip("Sẵn sàng Admin", pal().success)
+                } else {
+                    chip("Cần quyền Admin", pal().warn)
+                },
+            ]
+            .align_y(iced::Center),
+            text("Một nút áp dụng 23 tinh chỉnh an toàn — registry được snapshot để hoàn tác. Một số mục chỉ có hiệu lực trên Windows 11.")
+                .size(12)
+                .color(pal().muted)
+                .line_height(1.35),
+            row![
+                btn_primary("Tối ưu an toàn", Message::ApplyTweaks),
+                btn_secondary("Hoàn tác", Message::UndoTweaks),
+            ]
+            .spacing(8),
+            checkbox(self.restore_point)
+                .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
+                .on_toggle(|_| Message::ToggleRestorePoint)
+                .size(15)
+                .text_size(12)
+                .style(checkbox_style),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            notes,
+        ]
+        .spacing(12));
 
         let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
         for p in &self.restore_points {
@@ -2742,18 +3701,13 @@ impl App {
             };
             let label_text = format!("#{} · {} · {}", p.seq, desc, p.time);
             rp_rows.push(
-                container(
-                    checkbox(selected)
-                        .label(label_text)
-                        .on_toggle(move |_| Message::SelectRestorePoint(seq))
-                        .size(15)
-                        .text_size(12)
-                        .style(checkbox_style),
-                )
-                .padding([4, 6])
-                .width(Length::Fill)
-                .style(row_style)
-                .into(),
+                checkbox(selected)
+                    .label(label_text)
+                    .on_toggle(move |_| Message::SelectRestorePoint(seq))
+                    .size(15)
+                    .text_size(12)
+                    .style(checkbox_style)
+                    .into(),
             );
         }
         let rp_body: Element<'_, Message> = if !self.restore_error.is_empty() {
@@ -2767,36 +3721,13 @@ impl App {
                 .color(pal().muted)
                 .into()
         } else {
-            let h = (rp_rows.len() as f32 * 31.0).clamp(36.0, 140.0);
-            scrollable(column(rp_rows).spacing(3).width(Length::Fill))
+            let h = (rp_rows.len() as f32 * 28.0).clamp(32.0, 132.0);
+            scrollable(column(rp_rows).spacing(4).width(Length::Fill))
                 .height(Length::Fixed(h))
                 .into()
         };
-        let main_card = card(column![
-            label("SAU CÀI WIN"),
-            text("Một nút duy nhất áp dụng 23 tinh chỉnh an toàn (snapshot để hoàn tác được). Cần quyền Admin; một số mục chỉ có hiệu lực trên Windows 11.")
-                .size(12)
-                .color(pal().muted),
-            container(
-                checkbox(self.restore_point)
-                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
-                    .on_toggle(|_| Message::ToggleRestorePoint)
-                    .size(16)
-                    .text_size(13)
-                    .style(checkbox_style),
-            )
-            .padding([4, 2]),
-            row![
-                btn_primary("Tối ưu an toàn", Message::ApplyTweaks),
-                btn_secondary("Hoàn tác", Message::UndoTweaks),
-            ]
-            .spacing(8),
-            notes,
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(divider_style),
-            label_colored("CÔNG CỤ", pal().primary),
+
+        let tool_rows: Vec<Element<'_, Message>> = vec![
             action_row(
                 "Quét các phân vùng EFI/Recovery đang gắn chữ cái ổ",
                 "Quét ổ EFI",
@@ -2828,7 +3759,7 @@ impl App {
                 false,
             ),
             action_row(
-                "Chạy DISM StartComponentCleanup /ResetBase (WinSxS) + mở Disk Cleanup — có thể mất vài phút",
+                "DISM StartComponentCleanup /ResetBase (WinSxS) + mở Disk Cleanup — có thể mất vài phút",
                 "Dọn Disk Cleanup",
                 Message::TweakAction("disk_cleanup"),
                 false,
@@ -2845,6 +3776,14 @@ impl App {
                 Message::TweakAction("ntp_pool"),
                 false,
             ),
+        ];
+
+        let tools_card = card(column![
+            label("CÔNG CỤ"),
+            text("Tác vụ hệ thống nâng cao — chạy riêng từng mục.")
+                .size(12)
+                .color(pal().muted),
+            column(tool_rows).spacing(2),
             container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
@@ -2852,27 +3791,28 @@ impl App {
             row![
                 label_colored("ĐIỂM KHÔI PHỤC HỆ THỐNG", pal().primary),
                 space::horizontal(),
-                btn_secondary("Tải lại", Message::RefreshRestorePoints),
+                btn_small_secondary("Tải lại", Message::RefreshRestorePoints),
             ]
             .align_y(iced::Center),
-            text("Windows System Restore — chọn 1 điểm rồi khôi phục hoặc xoá (cần quyền Admin; khôi phục sẽ khởi động lại).")
+            text("Windows System Restore — chọn 1 điểm rồi khôi phục hoặc xoá (cần Admin; khôi phục sẽ khởi động lại).")
                 .size(12)
                 .color(pal().muted),
             rp_body,
             row![
-                btn_danger("Khôi phục về điểm đã chọn", Message::ApplyRestorePoint),
+                btn_danger("Khôi phục điểm đã chọn", Message::ApplyRestorePoint),
                 btn_secondary("Xoá điểm đã chọn", Message::DeleteRestorePoint),
             ]
             .spacing(8),
         ]
-        .spacing(10));
+        .spacing(12));
 
         let mut left: Vec<Element<'_, Message>> = Vec::new();
         if let Some(kind) = self.confirm_action {
             left.push(confirm_banner(kind));
         }
-        left.push(main_card);
-        self.two_col(column(left).spacing(14).into(), self.view_activity())
+        left.push(tweak_card);
+        left.push(tools_card);
+        self.two_col(column(left).spacing(12).into(), self.view_activity())
     }
 
     fn view_vnu(&self) -> Element<'_, Message> {
@@ -3160,6 +4100,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
 
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 const MIN_WIN_W: i32 = 980;
@@ -3189,9 +4130,144 @@ fn keyboard_shortcut(event: iced::keyboard::Event) -> Message {
             iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("d") => {
                 Message::ToggleTheme
             }
+            iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("k") => {
+                Message::PaletteOpen
+            }
+            iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("b") => {
+                Message::SidebarToggle
+            }
             _ => Message::Noop,
         },
+        iced::keyboard::Event::KeyPressed { key, .. }
+            if matches!(
+                key.as_ref(),
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+            ) =>
+        {
+            Message::DismissOverlay
+        }
         _ => Message::Noop,
+    }
+}
+
+// Listener nhận MỌI event (kể cả event đã bị widget capture như Esc/Enter/mũi tên trong text_input).
+fn global_listener(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    if let iced::Event::Keyboard(ev) = event {
+        match keyboard_shortcut(ev) {
+            Message::Noop => None,
+            msg => Some(msg),
+        }
+    } else {
+        None
+    }
+}
+
+fn palette_listener(
+    event: iced::Event,
+    _status: iced::event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    if let iced::Event::Keyboard(ev) = event {
+        match palette_shortcut(ev) {
+            Message::Noop => None,
+            msg => Some(msg),
+        }
+    } else {
+        None
+    }
+}
+
+// Phím tắt khi bảng lệnh đang mở: chỉ chặn điều hướng/đóng, ký tự vẫn do text_input xử lý.
+fn palette_shortcut(event: iced::keyboard::Event) -> Message {
+    match event {
+        iced::keyboard::Event::KeyPressed { key, modifiers, .. } => {
+            if modifiers.control()
+                && matches!(
+                    key.as_ref(),
+                    iced::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("k")
+                )
+            {
+                return Message::PaletteClose;
+            }
+            match key.as_ref() {
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                    Message::PaletteClose
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowUp) => {
+                    Message::PaletteMove(-1)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::ArrowDown) => {
+                    Message::PaletteMove(1)
+                }
+                iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                    Message::PaletteExecute
+                }
+                _ => Message::Noop,
+            }
+        }
+        _ => Message::Noop,
+    }
+}
+
+// Gộp dấu tiếng Việt để tìm lệnh không cần gõ dấu ("toi uu" khớp "Tối ưu").
+fn fold_vi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.to_lowercase().chars() {
+        let rep: &str = match ch {
+            'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ'
+            | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => "a",
+            'è' | 'é' | 'ẹ' | 'ẻ' | 'ẽ' | 'ê' | 'ề' | 'ế' | 'ệ' | 'ể' | 'ễ' => "e",
+            'ì' | 'í' | 'ị' | 'ỉ' | 'ĩ' => "i",
+            'ò' | 'ó' | 'ọ' | 'ỏ' | 'õ' | 'ô' | 'ồ' | 'ố' | 'ộ' | 'ổ' | 'ỗ' | 'ơ' | 'ờ'
+            | 'ớ' | 'ợ' | 'ở' | 'ỡ' => "o",
+            'ù' | 'ú' | 'ụ' | 'ủ' | 'ũ' | 'ư' | 'ừ' | 'ứ' | 'ự' | 'ử' | 'ữ' => "u",
+            'ỳ' | 'ý' | 'ỵ' | 'ỷ' | 'ỹ' => "y",
+            'đ' => "d",
+            _ => {
+                out.push(ch);
+                continue;
+            }
+        };
+        out.push_str(rep);
+    }
+    out
+}
+
+fn palette_filter(query: &str) -> Vec<&'static PaletteCmd> {
+    let q = fold_vi(query);
+    let terms: Vec<&str> = q.split_whitespace().collect();
+    PALETTE_CMDS
+        .iter()
+        .filter(|c| {
+            if terms.is_empty() {
+                return true;
+            }
+            let hay = fold_vi(&format!("{} {} {} {}", c.title, c.group, c.keys, c.keywords));
+            terms.iter().all(|t| hay.contains(t))
+        })
+        .take(PALETTE_ROWS)
+        .collect()
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+// Mode animation cho button iced_anim: tôn trọng công tắc Giảm chuyển động toàn cục.
+fn btn_motion() -> Motion {
+    if REDUCE_MOTION.load(Ordering::Relaxed) {
+        Motion::INSTANT
+    } else {
+        Motion::SMOOTH.with_duration(Duration::from_millis(MOTION_FAST_MS))
     }
 }
 
@@ -4273,9 +5349,8 @@ fn app_row(i: usize, name: &str, checked: bool) -> Element<'static, Message> {
             .text_size(13)
             .style(checkbox_style),
     )
-    .padding([5, 6])
+    .padding([5, 4])
     .width(Length::Fill)
-    .style(row_style)
     .into()
 }
 
@@ -4317,36 +5392,54 @@ fn action_row<'a>(
             if primary {
                 btn_primary(btn, msg)
             } else {
-                btn_secondary(btn, msg)
+                btn_small_secondary(btn, msg)
             },
         ]
-        .spacing(10)
+        .spacing(12)
         .align_y(iced::Center),
     )
-    .padding([9, 11])
+    .padding([7, 2])
     .width(Length::Fill)
-    .style(inner_card_style)
+    .into()
+}
+
+fn shortcut_row(keys: &'static str, desc: &'static str) -> Element<'static, Message> {
+    row![
+        container(
+            text(keys)
+                .size(10)
+                .color(pal().muted)
+                .font(bold())
+        )
+        .padding([3, 6])
+        .style(kbd_style),
+        text(desc).size(12).color(pal().muted),
+    ]
+    .spacing(10)
+    .align_y(iced::Center)
     .into()
 }
 
 fn btn_primary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+    anim_button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
         .on_press(on_press)
         .padding([10, 16])
         .style(primary_button_style)
+        .animation(btn_motion())
         .into()
 }
 
 fn btn_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    button(text(title.into()).size(13).color(pal().text))
+    anim_button(text(title.into()).size(13).color(pal().text))
         .on_press(on_press)
         .padding([10, 14])
         .style(secondary_button_style)
+        .animation(btn_motion())
         .into()
 }
 
 fn btn_small_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    button(
+    anim_button(
         text(title.into())
             .size(11)
             .color(pal().primary)
@@ -4355,11 +5448,12 @@ fn btn_small_secondary<'a>(title: impl Into<String>, on_press: Message) -> Eleme
     .on_press(on_press)
     .padding([5, 9])
     .style(secondary_button_style)
+    .animation(btn_motion())
     .into()
 }
 
 fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    button(
+    anim_button(
         text(title.to_string())
             .size(11)
             .color(pal().danger)
@@ -4368,11 +5462,12 @@ fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Messag
     .on_press(on_press)
     .padding([5, 9])
     .style(secondary_button_style)
+    .animation(btn_motion())
     .into()
 }
 
 fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    button(
+    anim_button(
         text(title.to_string())
             .size(11)
             .color(pal().primary)
@@ -4381,19 +5476,21 @@ fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     .on_press(on_press)
     .padding([1, 5])
     .style(secondary_button_style)
+    .animation(btn_motion())
     .into()
 }
 
 fn btn_danger<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+    anim_button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
         .on_press(on_press)
         .padding([10, 14])
         .style(danger_button_style)
+        .animation(btn_motion())
         .into()
 }
 
 fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    button(
+    anim_button(
         text(title.to_string())
             .size(11)
             .color(Color::WHITE)
@@ -4402,6 +5499,7 @@ fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     .on_press(on_press)
     .padding([6, 11])
     .style(admin_button_style)
+    .animation(btn_motion())
     .into()
 }
 
@@ -4446,50 +5544,62 @@ fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
     .into()
 }
 
-fn nav_button(code: &str, title: &str, idx: usize, active: usize) -> Element<'static, Message> {
+fn nav_button(
+    code: &str,
+    title: &str,
+    idx: usize,
+    active: usize,
+    collapsed: bool,
+) -> Element<'static, Message> {
     let on = idx == active;
-    button(
+    let badge = container(
+        text(code.to_string())
+            .size(11)
+            .color(if on { pal().primary } else { pal().dim })
+            .font(bold()),
+    )
+    .padding(if collapsed { [6, 8] } else { [3, 7] })
+    .style(move |_theme| container::Style {
+        background: Some(if on {
+            with_alpha(pal().primary, 0.12).into()
+        } else {
+            Color::TRANSPARENT.into()
+        }),
+        border: Border {
+            radius: 7.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let content: Element<'static, Message> = if collapsed {
+        container(badge)
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Center)
+            .into()
+    } else {
         row![
-            container(
-                text(code.to_string())
-                    .size(11)
-                    .color(if on { pal().primary } else { pal().dim })
-                    .font(bold())
-            )
-            .padding([2, 6])
-            .style(move |_theme| container::Style {
-                background: Some(
-                    if on {
-                        pal().border_strong.into()
-                    } else {
-                        Color::TRANSPARENT.into()
-                    }
-                ),
-                border: Border {
-                    color: if on { pal().border_strong } else { pal().border },
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            }),
+            badge,
             text(title.to_string())
                 .size(13)
                 .color(if on { pal().primary } else { pal().muted })
                 .font(if on { bold() } else { Font::default() }),
         ]
         .spacing(10)
-        .align_y(iced::Center),
-    )
-    .on_press(Message::Tab(idx))
-    .padding([9, 10])
-    .width(Length::Fill)
-    .style(move |_theme, status| nav_style(on, status))
-    .into()
+        .align_y(iced::Center)
+        .into()
+    };
+    anim_button(content)
+        .on_press(Message::Tab(idx))
+        .padding(if collapsed { [8, 4] } else { [9, 10] })
+        .width(Length::Fill)
+        .style(move |_theme, status| nav_style(on, status))
+        .animation(btn_motion())
+        .into()
 }
 
 fn mode_pill(title: &str, idx: usize, active: usize) -> Element<'static, Message> {
     let on = idx == active;
-    button(
+    anim_button(
         text(title.to_string())
             .size(12)
             .color(if on { pal().text } else { pal().muted })
@@ -4498,12 +5608,13 @@ fn mode_pill(title: &str, idx: usize, active: usize) -> Element<'static, Message
     .on_press(Message::Mode(idx))
     .padding([7, 16])
     .style(move |_theme, status| segment_style(on, status))
+    .animation(btn_motion())
     .into()
 }
 
 fn format_pill(label: &str, idx: usize, active: usize, video: bool) -> Element<'static, Message> {
     let on = idx == active;
-    button(
+    anim_button(
         text(label.to_string())
             .size(12)
             .color(if on { Color::WHITE } else { pal().muted })
@@ -4516,12 +5627,13 @@ fn format_pill(label: &str, idx: usize, active: usize, video: bool) -> Element<'
     })
     .padding([8, 13])
     .style(move |_theme, status| chip_button_style(on, status))
+    .animation(btn_motion())
     .into()
 }
 
 fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
-        .padding(20)
+        .padding(18)
         .width(Length::Fill)
         .style(card_style)
         .into()
@@ -4600,14 +5712,26 @@ fn sidebar_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(pal().sidebar.into()),
         border: Border {
+            color: with_alpha(pal().border, 0.7),
+            width: 1.0,
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn drawer_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().card.into()),
+        border: Border {
             color: pal().border,
             width: 1.0,
             radius: 0.0.into(),
         },
         shadow: Shadow {
-            color: with_alpha(pal().primary, 0.06),
-            offset: Vector::new(2.0, 0.0),
-            blur_radius: 16.0,
+            color: with_alpha(Color::BLACK, 0.22),
+            offset: Vector::new(-8.0, 0.0),
+            blur_radius: 30.0,
         },
         ..Default::default()
     }
@@ -4622,33 +5746,21 @@ fn card_style(_theme: &Theme) -> container::Style {
             radius: 14.0.into(),
         },
         shadow: Shadow {
-            color: with_alpha(pal().primary, 0.07),
-            offset: Vector::new(0.0, 6.0),
-            blur_radius: 20.0,
+            color: with_alpha(pal().primary, 0.05),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
         },
         ..Default::default()
     }
 }
 
+// Panel phụ không viền (tránh "card lồng card"), phân biệt bằng nền dịu.
 fn inner_card_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(pal().input.into()),
         border: Border {
-            color: pal().border,
-            width: 1.0,
             radius: 10.0.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn row_style(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(pal().input.into()),
-        border: Border {
-            color: pal().border,
-            width: 1.0,
-            radius: 9.0.into(),
+            ..Default::default()
         },
         ..Default::default()
     }
@@ -4665,17 +5777,17 @@ fn nav_style(on: bool, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
     button::Style {
         background: Some(if on {
-            pal().hover_blue.into() // #eff6ff
+            pal().hover_blue.into()
         } else if hovered {
-            pal().hover_neutral.into() // #f1f5f9
+            pal().hover_neutral.into()
         } else {
             Color::TRANSPARENT.into()
         }),
         text_color: if on { pal().primary } else { pal().muted },
         border: Border {
-            color: if on { pal().border_strong } else { Color::TRANSPARENT },
-            width: 1.0,
-            radius: 10.0.into(),
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 9.0.into(),
         },
         ..Default::default()
     }
@@ -4832,6 +5944,60 @@ fn chip_button_style(on: bool, status: button::Status) -> button::Style {
             },
             ..Default::default()
         }
+    }
+}
+
+fn palette_card_style(t: f32) -> container::Style {
+    let t = t.clamp(0.0, 1.0);
+    container::Style {
+        background: Some(mix(pal().bg_bottom, pal().card, t).into()),
+        border: Border {
+            color: with_alpha(pal().border_strong, 0.35 + 0.65 * t),
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        shadow: Shadow {
+            color: with_alpha(Color::BLACK, 0.34 * t),
+            offset: Vector::new(0.0, 14.0),
+            blur_radius: 36.0,
+        },
+        ..Default::default()
+    }
+}
+
+fn palette_item_style(selected: bool, status: button::Status) -> button::Style {
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    button::Style {
+        background: Some(if selected {
+            pal().hover_blue.into()
+        } else if hovered {
+            pal().hover_neutral.into()
+        } else {
+            Color::TRANSPARENT.into()
+        }),
+        text_color: if selected { pal().primary } else { pal().muted },
+        border: Border {
+            color: if selected {
+                pal().border_strong
+            } else {
+                Color::TRANSPARENT
+            },
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn kbd_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(pal().card_hi.into()),
+        border: Border {
+            color: pal().border,
+            width: 1.0,
+            radius: 5.0.into(),
+        },
+        ..Default::default()
     }
 }
 
@@ -5065,5 +6231,38 @@ mod tests {
             assert!(contrast(Color::WHITE, p.danger_bg) >= 4.5);
             assert!(contrast(p.on_primary, p.primary) >= 4.5);
         }
+    }
+
+    #[test]
+    fn palette_search_folds_vietnamese_diacritics() {
+        assert_eq!(fold_vi("Tối ưu ĐỀU"), "toi uu deu");
+        assert_eq!(fold_vi("Bảng LỆNH"), "bang lenh");
+        let res = palette_filter("toi uu");
+        assert!(res.iter().any(|c| c.id == "tab3"), "phải tìm thấy tab Sau Cài Win");
+        let res2 = palette_filter("CAP NHAT");
+        assert!(res2.iter().any(|c| c.id == "check_update"));
+        // Rỗng → tối đa PALETTE_ROWS lệnh; luôn có lệnh đóng bảng.
+        let all = palette_filter("");
+        assert_eq!(all.len(), PALETTE_ROWS);
+        assert!(palette_filter("zzz_khong_co_lenh").is_empty());
+        // Không trùng id lệnh.
+        let mut ids: Vec<&str> = PALETTE_CMDS.iter().map(|c| c.id).collect();
+        ids.sort_unstable();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), before, "id bảng lệnh không được trùng");
+    }
+
+    #[test]
+    fn motion_tokens_and_easing_are_sane() {
+        assert!(MOTION_FAST_MS < MOTION_BASE_MS);
+        assert!(MOTION_BASE_MS < MOTION_SLOW_MS);
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
+        assert_eq!(ease_out_cubic(-1.0), 0.0);
+        assert_eq!(ease_out_cubic(2.0), 1.0);
+        assert_eq!(Motion::INSTANT.duration(), Duration::ZERO);
+        assert!(SIDEBAR_W_COLLAPSED < SIDEBAR_W);
     }
 }
