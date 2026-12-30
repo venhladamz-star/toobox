@@ -68,15 +68,15 @@ static LIGHT: Palette = Palette {
     input_border: Color::from_rgb(0.490, 0.560, 0.640),
     text: Color::from_rgb(0.059, 0.090, 0.165),
     muted: Color::from_rgb(0.278, 0.337, 0.416),
-    dim: Color::from_rgb(0.392, 0.455, 0.545),
+    dim: Color::from_rgb(0.357, 0.404, 0.467),
     primary: Color::from_rgb(0.118, 0.227, 0.541),
-    accent: Color::from_rgb(0.231, 0.510, 0.965),
+    accent: Color::from_rgb(0.145, 0.388, 0.922),
     violet: Color::from_rgb(0.486, 0.227, 0.929),
     violet_deep: Color::from_rgb(0.427, 0.157, 0.851),
     cyan: Color::from_rgb(0.055, 0.455, 0.565),
     success: Color::from_rgb(0.016, 0.471, 0.341),
     warn: Color::from_rgb(0.706, 0.325, 0.035),
-    danger: Color::from_rgb(0.863, 0.149, 0.149),
+    danger: Color::from_rgb(0.725, 0.110, 0.110),
     danger_bg: Color::from_rgb(0.863, 0.149, 0.149),
     on_primary: Color::from_rgb(1.0, 1.0, 1.0),
     hover_blue: Color::from_rgb(0.937, 0.965, 1.0),
@@ -121,7 +121,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.2";
+const APP_VERSION: &str = "3.1.3";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -231,7 +231,7 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// ── Motion system (v3.1.2) ─────────────────────────────────────────────
+// ── Motion system (v3.1.3) ─────────────────────────────────────────────
 // Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
@@ -337,9 +337,9 @@ enum Message {
     SubLangs(String),
     TogglePauseDownload,
     CancelDownload,
-    RemoveQueueItem(usize),
-    MoveQueueUp(usize),
-    MoveQueueDown(usize),
+    RemoveQueueItem(u64),
+    MoveQueueUp(u64),
+    MoveQueueDown(u64),
     ClearQueue,
     HideToTray,
     ToggleTheme,
@@ -350,7 +350,6 @@ enum Message {
     ToggleSettingsPanel,
     ToggleTrayClose,
     ToggleNotifications,
-    RetryHistory(usize),
     ClearHistory,
     WindowEvent(iced::window::Event),
     WindowWatch,
@@ -419,6 +418,7 @@ enum Message {
     RetryTick,
     RetryJob(DlJob),
     DismissError,
+    FlushSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -430,6 +430,7 @@ struct RestorePointItem {
 
 #[derive(Debug, Clone)]
 struct DlJob {
+    id: u64,
     url: String,
     mode: String,
     fmt: String,
@@ -447,7 +448,7 @@ struct DlJob {
 impl DlJob {
     fn to_json(&self) -> Value {
         json!({
-            "url": self.url, "mode": self.mode, "fmt": self.fmt, "qual": self.qual,
+            "id": self.id, "url": self.url, "mode": self.mode, "fmt": self.fmt, "qual": self.qual,
             "format_id": self.format_id, "label": self.label,
             "playlist": self.playlist, "cookies": self.cookies,
             "sponsorblock": self.sponsorblock,
@@ -462,6 +463,7 @@ impl DlJob {
             return None;
         }
         Some(DlJob {
+            id: v["id"].as_u64().unwrap_or(0),
             url,
             mode: v["mode"].as_str().unwrap_or("1").to_string(),
             fmt: v["fmt"].as_str().unwrap_or(AUDIO_VALUES[0]).to_string(),
@@ -528,6 +530,7 @@ struct App {
     dl_pot: bool,
     sub_langs: String,
     download_queue: VecDeque<DlJob>,
+    job_seq: u64,
     download_paused: bool,
     cancelling_download: bool,
     current_job: Option<DlJob>,
@@ -545,6 +548,7 @@ struct App {
     win_size: (f32, f32),
     win_pos: Option<(f32, f32)>,
     last_win_save: Option<Instant>,
+    settings_dirty: bool,
     // Tab 2
     apps: Vec<bool>,
     // Tab 3
@@ -557,6 +561,7 @@ struct App {
     // Tab 4
     restore_point: bool,
     confirm_action: Option<&'static str>,
+    confirm_seq: Option<u32>,
     restore_points: Vec<RestorePointItem>,
     restore_selected: Option<u32>,
     restore_error: String,
@@ -567,7 +572,7 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
-    // Motion system / v3.1.2
+    // Motion system / v3.1.3
     boot_ready: bool,
     boot_at: Instant,
     reduce_motion: bool,
@@ -619,6 +624,7 @@ impl Default for App {
             dl_pot: false,
             sub_langs: "vi.*,en.*".into(),
             download_queue: VecDeque::new(),
+            job_seq: 0,
             download_paused: false,
             cancelling_download: false,
             current_job: None,
@@ -636,6 +642,7 @@ impl Default for App {
             win_size: (1160.0, 675.0),
             win_pos: None,
             last_win_save: None,
+            settings_dirty: false,
             apps: vec![false; APPS.len()],
             win_known: false,
             win_ok: false,
@@ -645,6 +652,7 @@ impl Default for App {
             off_detail: String::new(),
             restore_point: true,
             confirm_action: None,
+            confirm_seq: None,
             restore_points: Vec::new(),
             restore_selected: None,
             restore_error: String::new(),
@@ -705,6 +713,11 @@ impl App {
         app.reduce_motion = st["reduce_motion"].as_bool().unwrap_or(false);
         REDUCE_MOTION.store(app.reduce_motion, Ordering::Relaxed);
         app.download_queue = load_queue();
+        // Cấp id ổn định cho job nạp từ queue.json (tránh trùng id cũ).
+        for job in app.download_queue.iter_mut() {
+            app.job_seq = app.job_seq.saturating_add(1);
+            job.id = app.job_seq;
+        }
         app.download_history = load_history();
         let (cmd_tx, cmd_rx) = mpsc::channel::<String>();
         let (line_tx, line_rx) = mpsc::channel::<String>();
@@ -728,7 +741,8 @@ impl App {
         }
     }
 
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
+        self.settings_dirty = false;
         let v = json!({
             "dark": self.dark_theme,
             "mode": self.mode,
@@ -783,6 +797,7 @@ impl App {
     }
 
     fn save_settings_throttled(&mut self) {
+        self.settings_dirty = true;
         let due = self
             .last_win_save
             .map(|t| t.elapsed() >= Duration::from_millis(400))
@@ -900,7 +915,6 @@ impl App {
             }
             "refresh_restore" => {
                 let _ = self.update(Message::RefreshRestorePoints);
-                self.toast(ToastKind::Info, "Điểm khôi phục", "Đang tải lại danh sách…");
             }
             "reload_backend" => {
                 if self.start_backend("ping", json!({})) {
@@ -1022,7 +1036,9 @@ impl App {
         // Xoá hẹn giờ probe tự động để không probe trùng 2 lần (Enter/chip + debounce).
         self.probe_due = None;
         if self.busy {
-            self.probe_due = Some(Instant::now() + Duration::from_millis(250));
+            if self.probe_inflight_url.as_deref() != Some(url.as_str()) {
+                self.probe_due = Some(Instant::now() + Duration::from_millis(250));
+            }
             return;
         }
         if self.start_backend("probe", json!({"url": url})) {
@@ -1034,7 +1050,9 @@ impl App {
     }
 
     // Dựng job từ 1 URL với tùy chọn hiện tại; chất lượng đã probe chỉ áp cho URL đang nhập.
-    fn job_from_url(&self, url: &str) -> DlJob {
+    fn job_from_url(&mut self, url: &str) -> DlJob {
+        self.job_seq = self.job_seq.saturating_add(1);
+        let id = self.job_seq;
         let url = url.trim().to_string();
         let (fmt, qual, format_id, label): (String, String, Option<String>, String) =
             if self.mode == 0 {
@@ -1071,6 +1089,7 @@ impl App {
                 )
             };
         DlJob {
+            id,
             url,
             mode: if self.mode == 0 { "1" } else { "2" }.into(),
             fmt,
@@ -1086,7 +1105,7 @@ impl App {
         }
     }
 
-    fn build_dl_job(&self) -> Result<DlJob, String> {
+    fn build_dl_job(&mut self) -> Result<DlJob, String> {
         let url = self.url.trim().to_string();
         if url.is_empty() {
             return Err("⚠ Hãy dán link trước khi tải.".into());
@@ -1138,14 +1157,20 @@ impl App {
             return;
         }
         const MAX_DROP_BYTES: u64 = 2 * 1024 * 1024;
-        if let Ok(meta) = std::fs::metadata(&path) {
-            if meta.len() > MAX_DROP_BYTES {
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() <= MAX_DROP_BYTES => {}
+            Ok(_) => {
                 self.push_log("⚠ File đã thả quá lớn (> 2 MB).");
                 self.toast(
                     ToastKind::Warn,
                     "Thả file",
                     "File quá lớn (tối đa 2 MB danh sách link).",
                 );
+                return;
+            }
+            Err(e) => {
+                self.push_log(format!("❌ Không đọc được thông tin file đã thả: {e}"));
+                self.toast(ToastKind::Error, "Thả file", format!("Không đọc được file: {e}"));
                 return;
             }
         }
@@ -1157,11 +1182,7 @@ impl App {
                 return;
             }
         };
-        let mut urls = extract_urls_from_text(&text);
-        if urls.len() > 100 {
-            urls.truncate(100);
-            self.push_log("⚠ File có hơn 100 link — chỉ thêm 100 link đầu tiên.");
-        }
+        let urls = extract_urls_from_text(&text);
         if urls.is_empty() {
             self.push_log("⚠ File đã thả không có link hợp lệ.");
             self.toast(
@@ -1171,21 +1192,24 @@ impl App {
             );
             return;
         }
-        let mut added = 0usize;
-        for u in urls {
+        let added = urls.len();
+        let mut queued: Vec<DlJob> = Vec::new();
+        for (idx, u) in urls.into_iter().enumerate() {
             let job = self.job_from_url(&u);
-            if added == 0
+            let can_start = idx == 0
                 && !self.busy
                 && self.download_queue.is_empty()
-                && self.retry_due.is_none()
-            {
-                self.retry_attempt = 0;
-                self.start_dl_job_now(&job);
-            } else {
-                self.download_queue.push_back(job);
-                self.save_queue();
+                && self.retry_due.is_none();
+            if can_start && self.start_dl_job_now(&job) {
+                continue;
             }
-            added += 1;
+            queued.push(job);
+        }
+        if !queued.is_empty() {
+            for j in queued {
+                self.download_queue.push_back(j);
+            }
+            self.save_queue();
         }
         let name = path
             .file_name()
@@ -1200,7 +1224,9 @@ impl App {
         );
     }
 
-    fn retry_download_job(&mut self, job: DlJob) {
+    fn retry_download_job(&mut self, mut job: DlJob) {
+        self.job_seq = self.job_seq.saturating_add(1);
+        job.id = self.job_seq;
         if self.busy || self.retry_due.is_some() {
             self.download_queue.push_front(job.clone());
             self.save_queue();
@@ -1530,6 +1556,12 @@ impl App {
         let pending = self.pending;
         if v["ok"].as_bool() == Some(false) {
             let err = v["error"].as_str().unwrap_or(raw).to_string();
+            if pending == Some("restore_points") {
+                self.restore_loaded = false;
+                self.restore_error = err;
+                self.push_log(format!("⚠ {}", self.restore_error.clone()));
+                return;
+            }
             self.push_log(format!("❌ {err}"));
             if pending == Some("ping") {
                 self.boot_ready = true;
@@ -1734,6 +1766,7 @@ impl App {
                 if let Some(err) = data["error"].as_str() {
                     let err = err.trim().to_string();
                     if !err.is_empty() {
+                        self.restore_loaded = false;
                         self.restore_error = err.clone();
                         self.restore_points.clear();
                         self.restore_selected = None;
@@ -1777,6 +1810,7 @@ impl App {
                         .unwrap_or("Đã xoá điểm khôi phục.");
                     self.push_log(format!("✓ {msg}"));
                     self.restore_selected = None;
+                    self.restore_loaded = false;
                     self.detail = "Đã xoá điểm khôi phục.".into();
                 }
             }
@@ -1825,10 +1859,12 @@ impl App {
                     }
                 }
             }
-            Some("open_path") | Some("vnu_open_url") => {}
-            Some("vnu_parse") => {
-                if let Some(rep) = data["report"].as_str() {
-                    self.push_log(rep.to_string());
+            Some("open_path") | Some("vnu_open_url") => {
+                if data["ok"].as_bool() == Some(false) {
+                    let err = data["error"].as_str().unwrap_or("Không mở được.");
+                    self.push_log(format!("❌ {err}"));
+                    self.detail = "Không mở được.".into();
+                    self.toast(ToastKind::Error, "Không mở được", err.to_string());
                 }
             }
             _ => {
@@ -1997,6 +2033,11 @@ impl App {
         } else {
             Subscription::none()
         };
+        let flush_tick = if state.settings_dirty {
+            iced::time::every(Duration::from_millis(500)).map(|_| Message::FlushSettings)
+        } else {
+            Subscription::none()
+        };
         let close = iced::window::close_requests().map(Message::CloseRequested);
         // Dùng listen_with để phím tắt vẫn ăn kể cả khi text_input đang giữ focus (text_input "capture" Esc/Enter/mũi tên).
         let keys = if state.palette_open {
@@ -2026,6 +2067,7 @@ impl App {
             tick,
             probe_tick,
             retry_tick,
+            flush_tick,
             close,
             keys,
             win_events,
@@ -2149,23 +2191,27 @@ impl App {
                 self.dl_pot = !self.dl_pot;
                 self.save_settings();
             }
-            Message::RemoveQueueItem(i) => {
-                if i < self.download_queue.len() {
-                    let removed = self.download_queue.remove(i).unwrap();
+            Message::RemoveQueueItem(id) => {
+                if let Some(pos) = self.download_queue.iter().position(|j| j.id == id) {
+                    let removed = self.download_queue.remove(pos).unwrap();
                     self.save_queue();
                     self.push_log(format!("• Đã bỏ khỏi hàng đợi: {}", removed.url));
                 }
             }
-            Message::MoveQueueUp(i) => {
-                if i > 0 && i < self.download_queue.len() {
-                    self.download_queue.swap(i - 1, i);
-                    self.save_queue();
+            Message::MoveQueueUp(id) => {
+                if let Some(pos) = self.download_queue.iter().position(|j| j.id == id) {
+                    if pos > 0 {
+                        self.download_queue.swap(pos - 1, pos);
+                        self.save_queue();
+                    }
                 }
             }
-            Message::MoveQueueDown(i) => {
-                if i + 1 < self.download_queue.len() {
-                    self.download_queue.swap(i, i + 1);
-                    self.save_queue();
+            Message::MoveQueueDown(id) => {
+                if let Some(pos) = self.download_queue.iter().position(|j| j.id == id) {
+                    if pos + 1 < self.download_queue.len() {
+                        self.download_queue.swap(pos, pos + 1);
+                        self.save_queue();
+                    }
                 }
             }
             Message::ClearQueue => {
@@ -2235,7 +2281,7 @@ impl App {
                 _ => {}
             },
             Message::WindowWatch => {
-                if self.tray_close && main_window_iconic_visible() {
+                if self.tray_close && tray::is_ready() && main_window_iconic_visible() {
                     hide_main_window();
                     self.push_log("• Đã thu nhỏ xuống system tray — nhấp đúp biểu tượng để mở lại.");
                     self.notify("Toolbox", "Toolbox vẫn chạy trong tray — nhấp đúp để mở lại.");
@@ -2249,13 +2295,6 @@ impl App {
             Message::ToggleNotifications => {
                 self.notifications = !self.notifications;
                 self.save_settings();
-            }
-            Message::RetryHistory(i) => {
-                let job = self.download_history.get(i).and_then(|h| h.job.clone());
-                match job {
-                    Some(job) => self.retry_download_job(job),
-                    None => self.push_log("⚠ Mục lịch sử cũ không có đủ thông tin để tải lại."),
-                }
             }
             Message::ClearHistory => {
                 let n = self.download_history.len();
@@ -2420,13 +2459,22 @@ impl App {
                     self.push_log("▶ Đang tải danh sách điểm khôi phục…");
                 }
             }
-            Message::SelectRestorePoint(seq) => self.restore_selected = Some(seq),
+            Message::SelectRestorePoint(seq) => {
+                // Khoá đổi lựa chọn khi đang chờ xác nhận khôi phục/xoá.
+                if !matches!(
+                    self.confirm_action,
+                    Some("restore_point") | Some("delete_restore_point")
+                ) {
+                    self.restore_selected = Some(seq);
+                }
+            }
             Message::ApplyRestorePoint => {
                 if self.restore_selected.is_none() {
                     self.push_log("⚠ Hãy chọn 1 điểm khôi phục trước.");
                 } else if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
+                    self.confirm_seq = self.restore_selected;
                     self.confirm_action = Some("restore_point");
                 }
             }
@@ -2436,6 +2484,7 @@ impl App {
                 } else if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
+                    self.confirm_seq = self.restore_selected;
                     self.confirm_action = Some("delete_restore_point");
                 }
             }
@@ -2475,6 +2524,7 @@ impl App {
                 }
             }
             Message::ConfirmYes => {
+                let confirm_seq = self.confirm_seq.take();
                 if let Some(kind) = self.confirm_action.take() {
                     match kind {
                         "efi_hide" => {
@@ -2494,7 +2544,7 @@ impl App {
                             }
                         }
                         "restore_point" => {
-                            if let Some(seq) = self.restore_selected {
+                            if let Some(seq) = confirm_seq {
                                 if self.start_backend(
                                     "restore_point_apply",
                                     json!({"seq": seq}),
@@ -2508,7 +2558,7 @@ impl App {
                             }
                         }
                         "delete_restore_point" => {
-                            if let Some(seq) = self.restore_selected {
+                            if let Some(seq) = confirm_seq {
                                 if self.start_backend(
                                     "delete_restore_point",
                                     json!({"seq": seq}),
@@ -2526,6 +2576,7 @@ impl App {
                 }
             }
             Message::ConfirmNo => {
+                self.confirm_seq = None;
                 if self.confirm_action.take().is_some() {
                     self.push_log("• Đã huỷ thao tác.");
                 }
@@ -2615,7 +2666,7 @@ impl App {
                 } else if EXIT_REQUESTED.load(Ordering::SeqCst) {
                     self.save_settings();
                     return iced::window::close(id);
-                } else if self.tray_close {
+                } else if self.tray_close && tray::is_ready() {
                     self.save_settings();
                     hide_main_window();
                     self.push_log("• Đã ẩn xuống system tray (tắt trong Cài đặt hoặc chuột phải icon → Thoát).");
@@ -2722,6 +2773,7 @@ impl App {
                 if self.show_settings {
                     self.show_settings = false;
                 } else if self.confirm_action.take().is_some() {
+                    self.confirm_seq = None;
                     self.push_log("• Đã huỷ thao tác.");
                 }
             }
@@ -2774,6 +2826,11 @@ impl App {
             }
             Message::RetryJob(job) => self.retry_download_job(job),
             Message::DismissError => self.last_error = None,
+            Message::FlushSettings => {
+                if self.settings_dirty {
+                    self.save_settings();
+                }
+            }
         }
         Task::none()
     }
@@ -2868,7 +2925,11 @@ impl App {
     // Skeleton shimmer khi backend còn khởi động (boot_ready = false).
     fn skeleton_view(&self) -> Element<'_, Message> {
         let elapsed = self.boot_at.elapsed().as_secs_f32();
-        let pulse = 0.5 + 0.5 * (elapsed * 5.5).sin();
+        let pulse = if reduce_motion() {
+            0.35
+        } else {
+            0.5 + 0.5 * (elapsed * 5.5).sin()
+        };
         let base = pal().card_hi;
         let hi = mix(base, pal().border_strong, 0.10 + 0.30 * pulse);
         let bar = |w: Length, h: f32, c: Color| -> Element<'static, Message> {
@@ -3208,12 +3269,17 @@ impl App {
         let mut items: Vec<Element<'_, Message>> = Vec::new();
         for t in self.toasts.iter() {
             let age = now.saturating_duration_since(t.born).as_secs_f32();
-            let enter = ease_out_cubic(age / 0.22);
-            let life = TOAST_LIFE_MS as f32 / 1000.0;
-            let exit = if age > life - 0.35 {
-                1.0 - ease_out_cubic((age - (life - 0.35)) / 0.35)
+            let (enter, exit) = if reduce_motion() {
+                (1.0, 1.0)
             } else {
-                1.0
+                let enter = ease_out_cubic(age / 0.22);
+                let life = TOAST_LIFE_MS as f32 / 1000.0;
+                let exit = if age > life - 0.35 {
+                    1.0 - ease_out_cubic((age - (life - 0.35)) / 0.35)
+                } else {
+                    1.0
+                };
+                (enter, exit)
             };
             let tt = (enter * exit).clamp(0.0, 1.0);
             let (icon, kc) = match t.kind {
@@ -3518,12 +3584,12 @@ impl App {
                 };
                 let mut btns: Vec<Element<'_, Message>> = Vec::new();
                 if i > 0 {
-                    btns.push(btn_tiny("↑", Message::MoveQueueUp(i)));
+                    btns.push(btn_tiny("↑", Message::MoveQueueUp(j.id)));
                 }
                 if i + 1 < qlen {
-                    btns.push(btn_tiny("↓", Message::MoveQueueDown(i)));
+                    btns.push(btn_tiny("↓", Message::MoveQueueDown(j.id)));
                 }
-                btns.push(btn_tiny("✕", Message::RemoveQueueItem(i)));
+                btns.push(btn_tiny("✕", Message::RemoveQueueItem(j.id)));
                 q_rows.push(
                     row![
                         text(format!("{}. {}", i + 1, name))
@@ -3567,7 +3633,7 @@ impl App {
             .into()
         } else {
             let mut items: Vec<Element<'_, Message>> = Vec::new();
-            for (i, it) in self.download_history.iter().enumerate() {
+            for it in self.download_history.iter() {
                 let (icon, status_label, color) = match it.status.as_str() {
                     "ok" => ("✓", "Xong", pal().success),
                     "cancelled" => ("■", "Đã huỷ", pal().warn),
@@ -3588,8 +3654,9 @@ impl App {
                 if let Some(file) = &it.file {
                     row_items.push(btn_tiny("Mở", Message::OpenPath(file.clone())));
                 }
-                if it.job.is_some() {
-                    row_items.push(btn_tiny("↻", Message::RetryHistory(i)));
+                if let Some(job) = &it.job {
+                    // Gửi kèm job thay vì index để không tải nhầm khi lịch sử đổi giữa chừng.
+                    row_items.push(btn_tiny("↻", Message::RetryJob(job.clone())));
                 }
                 items.push(
                     row(row_items)
@@ -3987,7 +4054,7 @@ impl App {
             column![
                 row![
                     btn_small_secondary("Ẩn ghi chú & thuật ngữ", Message::ToggleNotes),
-                    text("5 mục — bấm để thu gọn")
+                    text("9 mục — bấm để thu gọn")
                         .size(11)
                         .color(pal().dim),
                 ]
@@ -3999,7 +4066,7 @@ impl App {
             .into()
         } else {
             row![
-                btn_small_secondary("Ghi chú & thuật ngữ (5 mục)", Message::ToggleNotes),
+                btn_small_secondary("Ghi chú & thuật ngữ (9 mục)", Message::ToggleNotes),
                 text("YouTube, FFmpeg, cookie, SponsorBlock, PO Token…")
                     .size(11)
                     .color(pal().dim),
@@ -4382,7 +4449,7 @@ impl App {
 
         let mut left: Vec<Element<'_, Message>> = Vec::new();
         if let Some(kind) = self.confirm_action {
-            left.push(confirm_banner(kind));
+            left.push(confirm_banner(kind, self.confirm_seq));
         }
         left.push(tweak_card);
         left.push(tools_card);
@@ -4919,6 +4986,7 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
         } else {
             tree
         };
+        let total = order.len();
         let mut ok_count = 0usize;
         for pid in order {
             let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
@@ -4935,7 +5003,7 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
             }
             CloseHandle(h);
         }
-        ok_count > 0
+        total > 0 && ok_count == total
     }
 }
 
@@ -5314,7 +5382,37 @@ fn open_path_native(path: &str) -> bool {
         ) -> *mut std::ffi::c_void;
     }
     let target = path.trim();
-    if target.is_empty() || !std::path::Path::new(target).exists() {
+    if target.is_empty() {
+        return false;
+    }
+    let p = std::path::Path::new(target);
+    if !p.exists() {
+        return false;
+    }
+    // Chỉ cho mở file/thư mục nằm trong thư mục cài Toolbox (downloads/apps);
+    // file phải thuộc whitelist media/tài liệu — không mở .exe/.bat/.cmd/.ps1/.lnk từ history.json.
+    let base = std::fs::canonicalize(app_source_dir()).ok();
+    let real = std::fs::canonicalize(p).ok();
+    let (Some(base), Some(real)) = (base, real) else {
+        return false;
+    };
+    if !real.starts_with(&base) {
+        return false;
+    }
+    if p.is_file() {
+        const OK_EXT: [&str; 20] = [
+            "mp3", "mp4", "mkv", "webm", "m4a", "wav", "flac", "opus", "ogg", "avi", "mov",
+            "aac", "srt", "vtt", "ass", "jpg", "jpeg", "png", "gif", "webp",
+        ];
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !OK_EXT.contains(&ext.as_str()) {
+            return false;
+        }
+    } else if !p.is_dir() {
         return false;
     }
     let file: Vec<u16> = std::ffi::OsStr::new(target)
@@ -5358,7 +5456,13 @@ fn friendly_download_error(raw: &str) -> String {
         "Kết nối quá hạn — kiểm tra mạng rồi thử lại."
     } else if low.contains("ssl") || low.contains("certificate") || low.contains("chứng chỉ") {
         "Lỗi chứng chỉ SSL — kiểm tra đồng hồ hệ thống/mạng rồi thử lại."
-    } else if low.contains("no space") || low.contains("disk full") || low.contains("not enough space") {
+    } else if low.contains("no space")
+        || low.contains("disk full")
+        || low.contains("not enough space")
+        || low.contains("dung lượng")
+        || low.contains("ít dung lượng")
+        || low.contains("hết dung lượng")
+    {
         "Ổ đĩa không đủ chỗ trống — dọn bớt dung lượng rồi thử lại."
     } else if low.contains("unsupported url") || low.contains("is not a valid url") || low.contains("không hợp lệ") {
         "Link không được hỗ trợ — kiểm tra lại định dạng link."
@@ -5384,7 +5488,7 @@ fn friendly_download_error(raw: &str) -> String {
 // Lỗi rõ ràng vĩnh viễn (4xx, link không hỗ trợ, hết dung lượng, thiếu URL) → dừng ngay.
 fn is_transient_download_error(raw: &str) -> bool {
     let low = raw.to_lowercase();
-    const PERMANENT: [&str; 14] = [
+    const PERMANENT: [&str; 17] = [
         "http error 400",
         "http error 401",
         "http error 403",
@@ -5397,6 +5501,9 @@ fn is_transient_download_error(raw: &str) -> bool {
         "no space",
         "disk full",
         "not enough space",
+        "dung lượng",
+        "ít dung lượng",
+        "hết dung lượng",
         "thiếu url",
         "chưa chọn",
     ];
@@ -5407,15 +5514,21 @@ fn is_transient_download_error(raw: &str) -> bool {
 }
 
 fn extract_urls_from_text(text: &str) -> Vec<String> {
+    const MAX_URLS: usize = 100;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out: Vec<String> = Vec::new();
-    for line in text.lines() {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    'outer: for line in text.lines() {
         for raw in line.split_whitespace() {
             // Bỏ dấu câu bao quanh link (ngoặc kép, phẩy, chấm phẩy…) trước khi kiểm tra.
             let c = raw.trim_matches(|ch| {
                 ch == '"' || ch == '\'' || ch == ',' || ch == ';' || ch == '<' || ch == '>'
             });
-            if App::is_probable_url(c) && !out.iter().any(|x| x == c) {
+            if App::is_probable_url(c) && seen.insert(c.to_string()) {
                 out.push(c.to_string());
+                if out.len() >= MAX_URLS {
+                    break 'outer;
+                }
             }
         }
     }
@@ -6230,18 +6343,19 @@ fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     .into()
 }
 
-fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
-    let msg = match kind {
+fn confirm_banner(kind: &'static str, seq: Option<u32>) -> Element<'static, Message> {
+    let tag = seq.map(|s| format!("#{s}")).unwrap_or_else(|| "#?".into());
+    let msg: String = match kind {
         "efi_hide" => {
-            "Ẩn chữ cái ổ EFI/Recovery? Chỉ bỏ letter trên Explorer (mountvol /D) — KHÔNG xoá dữ liệu."
+            "Ẩn chữ cái ổ EFI/Recovery? Chỉ bỏ letter trên Explorer (mountvol /D) — KHÔNG xoá dữ liệu.".to_string()
         }
-        "restore_point" => {
-            "Khôi phục hệ thống về điểm đã chọn? Máy sẽ KHỞI ĐỘNG LẠI và mọi thay đổi sau thời điểm đó sẽ mất."
-        }
-        "delete_restore_point" => {
-            "Xoá điểm khôi phục đã chọn? Không thể hoàn tác (chỉ xoá điểm khôi phục này, không đụng dữ liệu cá nhân)."
-        }
-        _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.",
+        "restore_point" => format!(
+            "Khôi phục hệ thống về điểm {tag}? Máy sẽ KHỞI ĐỘNG LẠI và mọi thay đổi sau thời điểm đó sẽ mất."
+        ),
+        "delete_restore_point" => format!(
+            "Xoá điểm khôi phục {tag}? Không thể hoàn tác (chỉ xoá điểm khôi phục này, không đụng dữ liệu cá nhân)."
+        ),
+        _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.".to_string(),
     };
     container(
         row![
@@ -6892,6 +7006,7 @@ mod tests {
     #[test]
     fn dljob_json_has_no_removed_fields() {
         let job = DlJob {
+            id: 0,
             url: "https://x/y".into(),
             mode: "1".into(),
             fmt: "MP3".into(),
@@ -6909,10 +7024,12 @@ mod tests {
         for k in ["archive", "proxy", "limit_rate"] {
             assert!(v.get(k).is_none(), "unexpected field {k}");
         }
-        assert_eq!(v.as_object().unwrap().len(), 12);
+        assert_eq!(v.as_object().unwrap().len(), 13);
+        assert_eq!(v["id"], 0);
         let old = json!({"url":"https://old","mode":"2","fmt":"x","qual":"y","label":"z","archive":true,"proxy":"socks5://x","limit_rate":"500K"});
         let parsed = DlJob::from_json(&old).unwrap();
         assert_eq!(parsed.url, "https://old");
+        assert_eq!(parsed.id, 0);
         assert_eq!(parsed.sub_langs, "vi.*,en.*");
     }
 
@@ -6957,6 +7074,16 @@ mod tests {
             assert!(contrast(Color::WHITE, p.violet) >= 4.5);
             assert!(contrast(Color::WHITE, p.danger_bg) >= 4.5);
             assert!(contrast(p.on_primary, p.primary) >= 4.5);
+            let danger_tint = mix(p.card, p.danger, 0.08);
+            for (name, fg, bg) in [
+                ("accent/card", p.accent, p.card),
+                ("dim/sidebar", p.dim, p.sidebar),
+                ("dim/card_hi", p.dim, p.card_hi),
+                ("danger/tint", p.danger, danger_tint),
+            ] {
+                let c = contrast(fg, bg);
+                assert!(c >= 4.5, "{name} contrast {c:.2}");
+            }
         }
     }
 
@@ -7002,6 +7129,8 @@ mod tests {
         assert!(friendly_download_error("read timed out").contains("mạng"));
         assert!(friendly_download_error("Failed to resolve 'x.invalid' (getaddrinfo failed)").contains("DNS"));
         assert!(friendly_download_error("No space left on device").contains("dung lượng"));
+        assert!(friendly_download_error("Ổ đĩa còn quá ít dung lượng (12 MB trống)").contains("dung lượng"));
+        assert!(!is_transient_download_error("Ổ đĩa còn quá ít dung lượng (12 MB trống)"));
         assert!(friendly_download_error("SSL: CERTIFICATE_VERIFY_FAILED").contains("SSL"));
         assert!(friendly_download_error("").contains("không rõ"));
         assert!(friendly_download_error("weird backend bug").starts_with("Lỗi tải:"));
@@ -7022,6 +7151,13 @@ mod tests {
         let urls = extract_urls_from_text(txt);
         assert_eq!(urls, vec!["https://a.com/x", "https://b.com/y", "https://c.com/z"]);
         assert!(extract_urls_from_text("hello world").is_empty());
+        // BOM UTF-8 (Notepad) không được làm mất link đầu tiên; giới hạn tối đa 100 link.
+        assert_eq!(
+            extract_urls_from_text("\u{feff}https://a.com/x\n"),
+            vec!["https://a.com/x"]
+        );
+        let many: String = (0..150).map(|i| format!("https://x.com/{i}\n")).collect();
+        assert_eq!(extract_urls_from_text(&many).len(), 100);
         assert_eq!(short_url("https://example.com/abc", 12), "https://exa…");
         assert_eq!(short_url("https://example.com/abc", 40), "https://example.com/abc");
         assert_eq!(short_url("ngắn", 12), "ngắn");

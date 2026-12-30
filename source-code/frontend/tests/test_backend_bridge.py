@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.2", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.3", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -722,6 +722,37 @@ def main():
         fexe.write_bytes(b"tampered")
         ok("_ffmpeg_sha_ok phát hiện file bị sửa", mod._ffmpeg_sha_ok(paths_f) is False)
 
+        yp = tmp / "yt-dlp.exe"
+        yp.write_bytes(b"x")
+        fetch_calls = []
+
+        def run_timeout(*_a, **_k):
+            raise subprocess.TimeoutExpired("yt-dlp", 30)
+
+        st_t = mod.ensure_ytdlp(
+            {"yt_dlp": str(yp)},
+            log=lambda *a, **k: None,
+            run=run_timeout,
+            fetch=lambda *a, **k: fetch_calls.append(1),
+        )
+        ok(
+            "ensure_ytdlp timeout --version → dùng bản hiện tại, không tải lại",
+            st_t == "current" and not fetch_calls,
+            st_t,
+        )
+        ev_u = []
+        mod._bridge_vnu_login(
+            {"url": "file:///C:/Windows/System32/calc.exe", "user": "u", "pw": "p"},
+            ev_u.append,
+        )
+        ok(
+            "vnu_login chặn URL không phải http/https",
+            bool(ev_u)
+            and ev_u[-1].get("ok") is False
+            and "http" in ev_u[-1].get("error", ""),
+            str(ev_u[-1]) if ev_u else "",
+        )
+
     # ── 2. Bridge thường trú: nhiều request trên 1 tiến trình ─────────────
     print("\n[2] Persistent bridge protocol")
     br = BridgeSession()
@@ -731,7 +762,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.2"
+            and v["data"]["version"] == "3.1.3"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -844,7 +875,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.2" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.3" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

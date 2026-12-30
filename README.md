@@ -1,28 +1,26 @@
-# Toolbox v3.1.2
+# Toolbox v3.1.3
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.1.2`:
+Vào mục **Releases** → bản mới nhất `v3.1.3`:
 
 - `Toolbox.exe` — app chính (tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode).
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source.
-- `Toolbox-v3.1.2-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
+- `Toolbox-v3.1.3-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
 - `RevoUninstallerPro-5.5.4-x64-Setup.exe` — bộ cài Revo Uninstaller Pro (giữ nguyên như cũ).
 
-## Có gì ở v3.1.2 (sửa theo audit độc lập)
+## Có gì ở v3.1.3 (audit vòng 2 — 4 subagent)
 
-- **Toast/log cập nhật đúng:** khi có bản mới thật (`updated=true`) báo “Đã tải v… — đang khởi động lại”, không còn báo nhầm “Đã là bản mới nhất”.
-- **Toàn vẹn file tải:** app dùng lại chỉ khi khớp sidecar `.sha256` (thiếu/sai → xoá & tải lại); FFmpeg fail-closed khi thiếu digest GitHub hoặc thiếu hash (bỏ TOFU).
-- **Script cập nhật an toàn:** ghi UTF-8 + `chcp 65001` (đường dẫn tiếng Việt không bị `?`), validate PID là số, gói cập nhật bắt buộc có `Toolbox.exe` đã ký.
-- **Tray Thoát tôn trọng đang bận:** không thoát giữa lúc tải; close guard kiểm tra busy trước.
-- **Restore points:** chỉ đánh dấu đã tải khi lệnh gửi thành công; tự tải lại khi rảnh nếu lúc mở tab đang bận.
-- **Bridge chết giữa lúc tải:** đi cùng luồng lỗi/retry/lịch sử như `done ok=false`.
-- **Hardening:** chặn mở đường dẫn không tồn tại & URL không phải http/https (`open_path`, `vnu_open_url`, `open_path_native`); probe không gọi trùng; toast `save_log` đúng kết quả; giới hạn file kéo-thả 2 MB / 100 link; `is_probable_url` chỉ nhận http/https; suspend báo đúng; `free_disk_info` không panic; settings ghi atomic + throttle; dọn code thừa backend (`DNS_SERVERS`, `PING_TARGETS`, `_bridge_is_admin`, biến chết, gộp `run_cmd`/`_run_cmd`) và cập nhật `DESIGN.md`.
-- **Giữ nguyên từ v3.1.x/v3.0.0:** chip CLIPBOARD, kéo-thả `.txt`, auto-retry 2 lần (1.5s → 3s), error banner (Thử lại/Bỏ qua), lịch sử Xong/Đã huỷ/Lỗi + Mở/↻, toast action, tray Mở thư mục tải, motion system, quiet chrome, drawer Cài đặt, palette Ctrl+K, Sau Cài Win 1 nút Tối ưu an toàn.
-- Test: 79 backend-bridge + 78 integration + 9 Rust unit = **166 PASS**; build 0 lỗi/0 warning; smoke test UI v3.1.2 OK.
+- **High — Restore Point an toàn:** lưu `confirm_seq` lúc mở xác nhận, banner hiện `#seq`, khoá đổi checkbox khi đang chờ xác nhận, ConfirmYes dùng đúng seq đã lưu (không thể khôi phục/xoá nhầm điểm).
+- **Toàn vẹn:** FFmpeg offline/tải lỗi chỉ dùng bản khớp SHA-256 (fail-closed); gói cập nhật có backup + rollback cả `source-code`, check errorlevel, từ chối PID ≤ 0, script UTF-8 + `chcp 65001`; `ensure_ytdlp` timeout `--version` giữ bản hiện tại (không tải lại 23 MB); `_safe_rel_path` chặn `..`/trailing dot/space/ADS; `ffmpeg_zip_top_folders` lọc tên an toàn; tweak id validate regex.
+- **Lỗi & bảo mật:** tách đúng `speed`/`eta` (không còn hiện `%` ở tốc độ); lỗi hết dung lượng tiếng Việt là lỗi vĩnh viễn (không retry); `open_path` allowlist downloads/apps + báo lỗi khi `open_path`/`vnu_open_url` thất bại; `open_path_native` chỉ mở file media trong thư mục Toolbox (chặn exe/bat/cmd/ps1/lnk từ history.json); `vnu_login` chỉ nhận URL http/https.
+- **UI/UX:** đủ WCAG AA cho accent/dim/danger (có test); `reduce_motion` tắt cả toast/skeleton; ẩn tray kiểm tra `tray::is_ready`; kéo-thả strip BOM, O(n) + tối đa 100 link, save queue 1 lần, không mất job đầu khi bridge chưa sẵn sàng; id ổn định cho queue/history (không trỏ nhầm khi danh sách đổi); settings throttle có flush tự động; suspend yêu cầu đủ cây; probe không gọi trùng khi đang probe; toast `save_log` đúng kết quả; docs sửa 9 mục/10px/token mới.
+- **Dọn code:** bỏ `_update_dl_progress_ui`, `DNS_SERVERS`, `PING_TARGETS`, `_bridge_is_admin`, biến chết, gộp `run_cmd`/`_run_cmd`; bỏ arm chết `vnu_parse`; backend 139 định nghĩa top-level không trùng/không import thừa.
+- Test: **81** backend-bridge + **78** integration + **9** Rust unit = **168 PASS**; build 0 lỗi/0 warning; smoke UI v3.1.3 OK.
+- Giữ nguyên từ v3.1.x/v3.0.0: chip CLIPBOARD, kéo-thả `.txt`, auto-retry 2 lần, error banner, lịch sử Xong/Đã huỷ/Lỗi + Mở/↻, toast action, tray Mở thư mục tải, motion system, quiet chrome, drawer Cài đặt, palette Ctrl+K, Sau Cài Win 1 nút Tối ưu an toàn.
 
 ## Cấu trúc repo
 
@@ -36,7 +34,7 @@ Vào mục **Releases** → bản mới nhất `v3.1.2`:
     └── frontend/ (Rust/iced + tests + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.2-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.3-full.zip` ở Releases.
 
 ## Build lại
 

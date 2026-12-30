@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.1.2)
+# Toolbox Rust UI — Design contract (v3.1.3)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -25,20 +25,21 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 | `card` | `#FFFFFF` | `#121724` | card nội dung |
 | `card_hi` | `#E9EEF5` | `#1E2737` | track progress, badge |
 | `input` | `#F8FAFC` | `#0B0F1A` | input, panel phụ không viền |
-| `border / border_strong` | `#DBEAFE / #93C5FD` | trắng alpha 0.20 / 0.42 | viền mảnh, focus/hover |
-| `input_border` | `#7D8FA3` | trắng alpha 0.60 | viền input/checkbox/secondary (≥3:1) |
-| `text / muted / dim` | `#0F172A / #475569 / #64748B` | `#F8FAFC / #CBD5E1 / #94A3B8` | chữ chính / phụ / metadata (≥4.5:1 trên card) |
+| `border / border_strong` | `#DBEAFE / #93C5FD` | xám-xanh alpha 0.20 / 0.42 | viền mảnh, focus/hover |
+| `input_border` | `#7D8FA3` | xám-xanh alpha 0.60 | viền input/checkbox/secondary (≥3:1) |
+| `text / muted / dim` | `#0F172A / #475569 / #5B6777` | `#F8FAFC / #CBD5E1 / #94A3B8` | chữ chính / phụ / metadata (≥4.5:1 trên card, sidebar, card_hi) |
 | `primary` | `#1E3A8A` | `#93C5FD` | heading, nav active, link |
-| `accent` | `#3B82F6` | `#60A5FA` | focus, progress, chip bản mới |
+| `accent` | `#2563EB` | `#60A5FA` | focus, progress, chip bản mới (≥4.5:1 trên card) |
 | `violet / violet_deep` | `#7C3AED / #6D28D9` | `#7D4CE6 / #6D28D9` | nút primary/CTA |
-| `success / warn / danger` | `#047857 / #B45309 / #DC2626` | `#4ADE80 / #FBBF24 / #F87171` | trạng thái, log, cảnh báo |
+| `success / warn / danger` | `#047857 / #B45309 / #B91C1C` | `#4ADE80 / #FBBF24 / #F87171` | trạng thái, log, cảnh báo (danger trên nền tint 8% ≥4.5:1) |
+| `scrim` | `#05080F` | `#05080F` | nền mờ sau drawer/palette (alpha 0.32 / 0.55·t) |
 
 ## Typography & spacing
 
 - Font hệ thống (Segoe UI trên Windows); heading tab 20–21 bold, card title (label) 11 uppercase bold,
   body 12–13, metadata 11, gợi ý nhỏ 10–11.
 - Nhịp 4px: main padding `[16, 22]`, card padding `18`, cột cách `16`, cụm trong card cách `10–14`,
-  khoảng cách giữa hàng list `2–4`; radius card 14, panel phụ/drawer 10–14, control 9, pill 99.
+  khoảng cách giữa hàng list `2–4`; radius card 14, panel phụ 10, drawer 0 (sát mép phải), control 9, pill 99.
 - Panel phụ dùng nền `input` **không viền**; hàng hành động/checkbox phẳng, không box từng dòng.
 
 ## Layout (cửa sổ 980×620 tối thiểu; mặc định ~1160×675)
@@ -52,7 +53,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 - **Nội dung:** 2 cột `8:4` (trái cuộn, phải card Trạng thái + Nhật ký cao Fill). Tab Sau Cài Win:
   card **Tối ưu an toàn** (1 nút + Hoàn tác + checkbox Restore Point + ghi chú 23 mục 2 cột gọn)
   và card **Công cụ** (hàng phẳng + Điểm khôi phục). Tab Tải Nhạc/Video: ghi chú & thuật ngữ **ẩn
-  mặc định**, nút “Ghi chú & thuật ngữ (5 mục)” ngay dưới card nguồn tải.
+  mặc định**, nút “Ghi chú & thuật ngữ (9 mục)” ngay dưới card nguồn tải.
 - **Overlay (stack 4 slot cố định `[base, settings, toast, palette]`):**
   - **Cài đặt:** drawer phải 380px, backdrop mờ 32%, đóng bằng nút / `Esc` / click nền.
   - **Toast:** stack góc dưới-phải, trượt vào 220ms, tự ẩn 5.2s (có nút hành động), tối đa 4, nút ✕.
@@ -91,9 +92,9 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.2)
+## Tải file & phản hồi (v3.1.3)
 
-- **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút Dùng / ✕) + kéo-thả file
+- **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).
 - **Lỗi & thử lại:** lỗi tạm thời (mạng/5xx/429/timeout, mã thoát chung) tự thử lại tối đa 2 lần
   1.5s → 3s, hiển thị đếm ngược; lỗi vĩnh viễn (4xx/unsupported/hết dung lượng) dừng ngay, hiện
@@ -101,8 +102,9 @@ Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích ho�
 - **Trung tâm hoạt động (panel Trạng thái):** job đang tải (label + URL), progress, hàng đợi có
   nhãn “đang chờ” + ↑/↓/✕, lịch sử có trạng thái Xong/Đã huỷ/Lỗi + nút **Mở** file + ↻ tải lại;
   empty state hướng dẫn khi chưa có lịch sử.
-- **Toast & notification:** toast chỉ cho việc đã xong (3–5s, có nút hành động như Mở thư mục /
-  Thử lại, không cướp focus); notification hệ thống (balloon) chỉ khi cửa sổ ẩn/thu nhỏ.
+- **Toast & notification:** toast cho phản hồi ngắn (xong/lỗi/cảnh báo, tự ẩn 5.2s, có nút hành
+  động như Mở thư mục / Thử lại, không cướp focus); notification hệ thống (balloon) chỉ khi cửa
+  sổ ẩn/thu nhỏ.
 - **Tray menu:** Mở Toolbox · Mở thư mục tải · Thoát.
 
 ## Phím tắt (hiển thị trong drawer Cài đặt + gợi ý sidebar)
@@ -114,12 +116,12 @@ Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích ho�
 
 - Mark: ô bo góc gradient `#3B82F6 → #7C3AED`, chữ **T** trắng, sparkle 4 cánh `#FDE68A`.
 - Assets: `logo-512.png` (gốc), `logo-256.png` (icon cửa sổ + resource exe), `logo-128.png` (sidebar
-  34–38px, `ContentFit::Contain`), `logo.ico` (winresource trong `build.rs`).
+  32px khi thu gọn / 34px khi mở rộng, `ContentFit::Contain`), `logo.ico` (winresource trong `build.rs`).
 
 ## Do / Don't
 
 - Dùng `pal()` trong `main.rs`, không thêm hex rời trong component.
-- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ • ↻ ↩ là glyph đơn đã kiểm tra render.
+- Không dùng emoji làm icon; ký hiệu ✓ ✕ ⚠ ▶ • ↻ ↩ ❌ ⬆ ⏳ ⏸ là glyph đơn đã kiểm tra render.
 - Không thêm màu theo tab; nhấn mạnh bằng `violet` (CTA) hoặc `primary` (heading/nav).
 - Không thêm lớp vào giữa stack overlay mà làm đổi index của palette (reset focus text_input).
 - Mọi thay đổi UI phải giữ test contrast WCAG AA trong `cargo test`.
