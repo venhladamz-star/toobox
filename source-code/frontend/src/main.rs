@@ -114,7 +114,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.9.0";
+const APP_VERSION: &str = "2.10.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -224,31 +224,31 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// (id backend, tên, mặc định tick) — 23 tweak đã lọc gọn
-const TWEAKS: [(&str, &str, bool); 23] = [
-    ("hiber", "Tắt Hibernate & Fast Startup", true),
-    ("visfx", "Hiệu ứng: bóng cửa sổ + ảnh thu nhỏ + mượt chữ", false),
-    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", true),
-    ("menu", "Tối ưu menu & tắt máy", true),
-    ("bg", "Tắt app chạy nền", true),
-    ("activity", "Tắt Activity History", false),
-    ("widgets", "Gỡ Widgets khỏi taskbar", false),
-    ("location", "Tắt theo dõi vị trí", false),
-    ("consumer", "Tắt Consumer Features (gợi ý app)", false),
-    ("telemetry", "Tắt Telemetry (nâng cao)", false),
-    ("deliveryopt", "Tắt Delivery Optimization", false),
-    ("wpbt", "Tắt WPBT (binary từ firmware)", false),
-    ("devicemeta", "Chặn app đi kèm thiết bị", false),
-    ("darkmode", "Dark theme Windows", false),
-    ("showext", "Hiện đuôi file trong Explorer", false),
-    ("hiddenfiles", "Hiện file ẩn", false),
-    ("bingsearch", "Tắt Bing Search trên Start/Search", false),
-    ("startrecs", "Tắt gợi ý Start Menu", false),
-    ("settingshome", "Ẩn trang Home của Settings", false),
-    ("lockscreen", "Tắt màn hình khóa (Lock Screen)", false),
-    ("stickykeys", "Tắt Sticky Keys (Shift 5 lần)", false),
-    ("classicmenu", "Menu chuột phải kiểu cũ (Win11)", false),
-    ("windowsai", "Tắt & gỡ Windows AI/Copilot", false),
+// 23 tweak gom vào 1 nút "Tối ưu an toàn" (id backend, tên hiển thị ghi chú)
+const TWEAKS: [(&str, &str); 23] = [
+    ("hiber", "Tắt Hibernate & Fast Startup"),
+    ("visfx", "Hiệu ứng: bóng cửa sổ + ảnh thu nhỏ + mượt chữ"),
+    ("cortana", "Tắt Cortana & gợi ý/quảng cáo"),
+    ("menu", "Tối ưu menu & tắt máy"),
+    ("bg", "Tắt app chạy nền"),
+    ("activity", "Tắt lịch sử hoạt động"),
+    ("widgets", "Gỡ Widgets khỏi taskbar"),
+    ("location", "Tắt theo dõi vị trí"),
+    ("consumer", "Tắt gợi ý cài app (Consumer Features)"),
+    ("telemetry", "Tắt Telemetry (nâng cao)"),
+    ("deliveryopt", "Tắt chia sẻ băng thông (Delivery Optimization)"),
+    ("wpbt", "Tắt WPBT (phần mềm từ firmware)"),
+    ("devicemeta", "Chặn app tự cài khi cắm thiết bị"),
+    ("darkmode", "Bật Dark theme cho Windows"),
+    ("showext", "Hiện đuôi file trong Explorer"),
+    ("hiddenfiles", "Hiện file ẩn"),
+    ("bingsearch", "Tắt Bing Search trên Start/Search"),
+    ("startrecs", "Tắt gợi ý Start Menu"),
+    ("settingshome", "Ẩn trang Home của Settings"),
+    ("lockscreen", "Tắt màn hình khóa"),
+    ("stickykeys", "Tắt Sticky Keys (Shift 5 lần)"),
+    ("classicmenu", "Menu chuột phải kiểu cũ (Win11)"),
+    ("windowsai", "Tắt & gỡ Windows AI/Copilot"),
 ];
 
 const OFFICE_VERSIONS: [(&str, &str, &str); 4] = [
@@ -305,7 +305,6 @@ enum Message {
     RefreshStatus,
     Activate(&'static str),
     OfficeDownload(&'static str),
-    ToggleTweak(usize),
     ToggleRestorePoint,
     ApplyTweaks,
     UndoTweaks,
@@ -462,7 +461,6 @@ struct App {
     off_ok: Option<bool>,
     off_detail: String,
     // Tab 4
-    tweaks: Vec<bool>,
     restore_point: bool,
     confirm_action: Option<&'static str>,
     restore_points: Vec<RestorePointItem>,
@@ -530,7 +528,6 @@ impl Default for App {
             off_text: "Chưa kiểm tra".into(),
             off_ok: None,
             off_detail: String::new(),
-            tweaks: TWEAKS.iter().map(|t| t.2).collect(),
             restore_point: true,
             confirm_action: None,
             restore_points: Vec::new(),
@@ -1090,14 +1087,10 @@ impl App {
                             .unwrap_or(id);
                         if ok {
                             ok_n += 1;
-                            if id == "efi" {
-                                self.push_log("✓ Ẩn phân vùng EFI/Recovery: xong.".to_string());
-                            } else {
-                                self.push_log(format!(
-                                    "{} {name}",
-                                    if is_undo { "↩ Đã hoàn tác:" } else { "✓ Đã áp dụng:" }
-                                ));
-                            }
+                            self.push_log(format!(
+                                "{} {name}",
+                                if is_undo { "↩ Đã hoàn tác:" } else { "✓ Đã áp dụng:" }
+                            ));
                         } else {
                             fail_n += 1;
                             let extra = r["error"].as_str().unwrap_or("");
@@ -1712,35 +1705,36 @@ impl App {
                     self.push_log(format!("▶ Tải {name} từ Microsoft CDN về Desktop…"));
                 }
             }
-            Message::ToggleTweak(i) => {
-                if let Some(v) = self.tweaks.get_mut(i) {
-                    *v = !*v;
-                }
-            }
             Message::ToggleRestorePoint => self.restore_point = !self.restore_point,
             Message::ApplyTweaks => {
-                let any = self.tweaks.iter().any(|x| *x);
-                if !any {
-                    self.push_log("⚠ Chưa tick tweak nào.");
-                } else if self.busy {
+                if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
-                    self.confirm_action = Some("apply_tweaks");
+                    let ids: Vec<&str> = TWEAKS.iter().map(|t| t.0).collect();
+                    if self.start_backend(
+                        "run_tweaks",
+                        json!({"ids": ids, "restore_point": self.restore_point}),
+                    ) {
+                        self.progress = 0.0;
+                        self.detail = "Đang tối ưu an toàn…".into();
+                        self.push_log(format!(
+                            "▶ Tối ưu an toàn: {} tweak{}…",
+                            ids.len(),
+                            if self.restore_point {
+                                " (có tạo Restore Point trước)"
+                            } else {
+                                ""
+                            }
+                        ));
+                    }
                 }
             }
             Message::UndoTweaks => {
-                let ids: Vec<&str> = TWEAKS
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| self.tweaks[*i])
-                    .map(|(_, t)| t.0)
-                    .collect();
-                if ids.is_empty() {
-                    self.push_log("⚠ Chưa tick tweak nào để hoàn tác.");
-                } else if self.start_backend("undo_tweaks", json!({"ids": ids})) {
+                let ids: Vec<&str> = TWEAKS.iter().map(|t| t.0).collect();
+                if self.start_backend("undo_tweaks", json!({"ids": ids})) {
                     self.progress = 0.0;
                     self.detail = "Đang hoàn tác tweak…".into();
-                    self.push_log(format!("▶ Hoàn tác {} tweak từ snapshot…", ids.len()));
+                    self.push_log("▶ Hoàn tác các tweak đã áp dụng từ snapshot…");
                 }
             }
             Message::RestorePoint => {
@@ -1814,30 +1808,6 @@ impl App {
             Message::ConfirmYes => {
                 if let Some(kind) = self.confirm_action.take() {
                     match kind {
-                        "apply_tweaks" => {
-                            let ids: Vec<&str> = TWEAKS
-                                .iter()
-                                .enumerate()
-                                .filter(|(i, _)| self.tweaks[*i])
-                                .map(|(_, t)| t.0)
-                                .collect();
-                            if self.start_backend(
-                                "run_tweaks",
-                                json!({"ids": ids, "restore_point": self.restore_point}),
-                            ) {
-                                self.progress = 0.0;
-                                self.detail = "Đang áp dụng tweak…".into();
-                                self.push_log(format!(
-                                    "▶ Áp dụng {} tweak đã chọn{}…",
-                                    ids.len(),
-                                    if self.restore_point {
-                                        " (có tạo Restore Point trước)"
-                                    } else {
-                                        ""
-                                    }
-                                ));
-                            }
-                        }
                         "efi_hide" => {
                             if self.start_backend("efi_hide", json!({})) {
                                 self.progress = 0.0;
@@ -2094,7 +2064,7 @@ impl App {
             column![
                 text("ENGINE").size(11).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.9.0 · {}", self.backend_version))
+                text(format!("v2.10.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -2127,7 +2097,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.9.0").size(11).color(pal().dim),
+                        text("v2.10.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -2734,11 +2704,32 @@ impl App {
     }
 
     fn view_tweaks(&self) -> Element<'_, Message> {
-        let rows: Vec<Element<'_, Message>> = TWEAKS
+        let half = TWEAKS.len() / 2;
+        let note_left: Vec<Element<'_, Message>> = TWEAKS[..half]
             .iter()
-            .enumerate()
-            .map(|(i, (_id, name, _default))| tweak_row(i, name, self.tweaks[i]))
+            .map(|(_id, name)| tip_line(name))
             .collect();
+        let note_right: Vec<Element<'_, Message>> = TWEAKS[half..]
+            .iter()
+            .map(|(_id, name)| tip_line(name))
+            .collect();
+        let notes = container(
+            column![
+                label_colored(
+                    &format!("GHI CHÚ: TỐI ƯU AN TOÀN GỒM {} MỤC", TWEAKS.len()),
+                    pal().primary
+                ),
+                row![
+                    column(note_left).spacing(5).width(Length::FillPortion(1)),
+                    column(note_right).spacing(5).width(Length::FillPortion(1)),
+                ]
+                .spacing(16),
+            ]
+            .spacing(7),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(inner_card_style);
 
         let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
         for p in &self.restore_points {
@@ -2783,7 +2774,7 @@ impl App {
         };
         let main_card = card(column![
             label("SAU CÀI WIN"),
-            text("Tinh chỉnh hệ thống + tweak WinUtil trong 1 vùng duy nhất. Registry được snapshot để hoàn tác; một số tweak dùng PowerShell riêng. Cần quyền Admin.")
+            text("Một nút duy nhất áp dụng 23 tinh chỉnh an toàn (snapshot để hoàn tác được). Cần quyền Admin; một số mục chỉ có hiệu lực trên Windows 11.")
                 .size(12)
                 .color(pal().muted),
             container(
@@ -2796,16 +2787,11 @@ impl App {
             )
             .padding([4, 2]),
             row![
-                btn_primary("Áp dụng đã chọn", Message::ApplyTweaks),
+                btn_primary("Tối ưu an toàn", Message::ApplyTweaks),
                 btn_secondary("Hoàn tác", Message::UndoTweaks),
-                btn_secondary("Tạo Restore Point", Message::RestorePoint),
             ]
             .spacing(8),
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(divider_style),
-            column(rows).spacing(2),
+            notes,
             container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
@@ -2827,6 +2813,12 @@ impl App {
                 "Mở msconfig (Startup / Services / Boot)",
                 "Mở msconfig",
                 Message::TweakAction("msconfig"),
+                false,
+            ),
+            action_row(
+                "Tạo điểm khôi phục hệ thống ngay (cần Admin)",
+                "Tạo Restore Point",
+                Message::RestorePoint,
                 false,
             ),
             action_row(
@@ -4301,24 +4293,6 @@ fn opt_check<'a>(
         .into()
 }
 
-fn tweak_row(i: usize, name: &str, checked: bool) -> Element<'static, Message> {
-    container(
-        row![
-            checkbox(checked)
-                .on_toggle(move |_| Message::ToggleTweak(i))
-                .size(16)
-                .style(checkbox_style),
-            text(name.to_string()).size(13).color(pal().text),
-        ]
-        .spacing(10)
-        .align_y(iced::Center),
-    )
-    .padding([7, 8])
-    .width(Length::Fill)
-    .style(row_style)
-    .into()
-}
-
 fn status_row(name: &str, value: &str, color: Color) -> Element<'static, Message> {
     row![
         dot(color),
@@ -4433,9 +4407,6 @@ fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
 
 fn confirm_banner(kind: &'static str) -> Element<'static, Message> {
     let msg = match kind {
-        "apply_tweaks" => {
-            "Áp dụng tweak đã chọn? Registry sẽ được snapshot để hoàn tác; tweak WinUtil có thể chạy PowerShell/khởi động lại Explorer và một số mục chỉ có hiệu lực trên Windows 11. Nếu tick Restore Point, máy có thể mất 30–60 giây."
-        }
         "efi_hide" => {
             "Ẩn chữ cái ổ EFI/Recovery? Chỉ bỏ letter trên Explorer (mountvol /D) — KHÔNG xoá dữ liệu."
         }

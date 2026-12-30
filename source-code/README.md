@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 2.9.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 2.10.0** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.9.0)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 2.10.0)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.9.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v2.10.0-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v2.9.0)
+## Tính năng vận hành (v2.10.0)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -85,16 +85,15 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   đề/chapters, PO Token).
 - **Xoá điểm khôi phục:** tab Sau Cài Win chọn 1 điểm rồi bấm **Xoá điểm đã chọn** (xác nhận;
   cần Admin; chỉ xoá đúng điểm đó qua `srclient.dll!SRRemoveRestorePoint`).
-- **Sau Cài Win — 1 vùng duy nhất:** toàn bộ tweak + công cụ + điểm khôi phục nằm chung 1 card
-  cuộn liên tục (không chia card/nhóm rời). 23 tweak gọn: Hibernate, **Hiệu ứng: bóng cửa sổ +
-  ảnh thu nhỏ + mượt chữ** (đúng 3 hiệu ứng Show shadows under windows / Show thumbnails
-  instead of icons / Smooth edges of screen fonts), Cortana, menu, app chạy nền; WinUtil:
-  Activity History, Widgets, Location, Consumer Features, Telemetry, Delivery Optimization,
-  WPBT, Device Metadata, Dark theme, đuôi file, file ẩn, tắt Bing Search, tắt gợi ý Start,
-  ẩn Settings Home, Lock Screen, Sticky Keys, Classic context menu, Windows AI/Copilot.
-  Đã bỏ các tweak Win11/ít dùng (Auto Folder Discovery, End Task, Start Layout, Store Search,
-  taskbar/Search/Task View, Num Lock, Scrollbars, Mouse Accel, Snapping, Game Mode, Long Paths,
-  Home/Gallery, WSearch, Teredo).
+- **Sau Cài Win — 1 vùng duy nhất + 1 nút “Tối ưu an toàn”:** toàn bộ tweak (23 mục, không còn
+  checkbox rời) gom vào 1 nút duy nhất **Tối ưu an toàn** (kèm checkbox Restore Point và nút
+  Hoàn tác); bên dưới có **ghi chú 2 cột liệt kê ngắn gọn 23 mục**: Hibernate, Hiệu ứng: bóng
+  cửa sổ + ảnh thu nhỏ + mượt chữ (đúng 3 hiệu ứng Show shadows under windows / Show thumbnails
+  instead of icons / Smooth edges of screen fonts), Cortana & quảng cáo, menu & tắt máy, app chạy
+  nền, lịch sử hoạt động, Widgets, vị trí, gợi ý cài app, Telemetry, Delivery Optimization, WPBT,
+  app cắm thiết bị, Dark theme, đuôi file, file ẩn, Bing Search, gợi ý Start, Settings Home,
+  màn hình khóa, Sticky Keys, menu chuột phải kiểu cũ (Win11), Windows AI/Copilot. Toàn bộ
+  tweak + công cụ + điểm khôi phục nằm chung 1 card cuộn liên tục.
 - **Công cụ trong cùng vùng:** Quét/Ẩn EFI, mở msconfig, Dọn cache WU, Dọn Disk Cleanup/WinSxS
   (DISM StartComponentCleanup /ResetBase + cleanmgr), Xoá file tạm (%TEMP%, %TMP%,
   C:\Windows\Temp — giữ `remoteIpMoProxy_*`), Sửa NTP `pool.ntp.org`, Restore Point

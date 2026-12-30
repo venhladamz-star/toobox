@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.10.0"
 
 
 class DummyStream(io.StringIO):
@@ -1940,15 +1940,6 @@ def run_tweak(tid, runner=None, log=None):
     ok = True
     for op in tweak_ops(tid):
         kind = op[0]
-        if kind == "open":
-            exe = op[1]
-            try:
-                subprocess.Popen([exe])
-                log("   ▶ Đã mở %s — tự cấu hình rồi đóng cửa sổ." % exe, "cyber")
-            except Exception as e:
-                ok = False
-                log("   ❌ Không mở được %s: %s" % (exe, e), "danger")
-            continue
         if kind == "ps":
             script = op[1]
             timeout = op[2] if len(op) > 2 else 120
