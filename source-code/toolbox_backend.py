@@ -22,7 +22,7 @@ import ctypes
 import io
 from collections import deque
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 
 
 class DummyStream(io.StringIO):
@@ -1094,12 +1094,11 @@ POST_TWEAKS = [
         "group": "Hệ thống",
     },
     {
-        "id": "efi",
-        "name": "Ẩn phân vùng EFI/Recovery",
-        "default": True,
+        "id": "visfx",
+        "name": "Hiệu ứng: bóng cửa sổ + ảnh thu nhỏ + mượt chữ",
+        "default": False,
         "group": "Hệ thống",
     },
-    {"id": "visfx", "name": "Mở Visual Effects", "default": False, "group": "Hệ thống"},
     {
         "id": "cortana",
         "name": "Tắt Cortana & gợi ý/quảng cáo",
@@ -1113,8 +1112,7 @@ POST_TWEAKS = [
         "group": "Hệ thống",
     },
     {"id": "bg", "name": "Tắt app chạy nền", "default": True, "group": "Hệ thống"},
-    {"id": "msconfig", "name": "Mở msconfig", "default": False, "group": "Hệ thống"},
-    # ── WinUtil · Essential Tweaks (A) ──
+    # ── WinUtil · Essential (A) ──
     {
         "id": "activity",
         "name": "Tắt Activity History",
@@ -1152,30 +1150,6 @@ POST_TWEAKS = [
         "group": "WinUtil · Essential",
     },
     {
-        "id": "explorerdisc",
-        "name": "Tắt tự nhận diện thư mục Explorer",
-        "default": False,
-        "group": "WinUtil · Essential",
-    },
-    {
-        "id": "endtask",
-        "name": "Bật End Task khi chuột phải taskbar",
-        "default": False,
-        "group": "WinUtil · Essential",
-    },
-    {
-        "id": "startlayout",
-        "name": "Bật layout Start Menu cũ (25H2)",
-        "default": False,
-        "group": "WinUtil · Essential",
-    },
-    {
-        "id": "storesearch",
-        "name": "Tắt gợi ý tìm kiếm Microsoft Store",
-        "default": False,
-        "group": "WinUtil · Essential",
-    },
-    {
         "id": "wpbt",
         "name": "Tắt WPBT (binary từ firmware)",
         "default": False,
@@ -1203,24 +1177,6 @@ POST_TWEAKS = [
     {
         "id": "hiddenfiles",
         "name": "Hiện file ẩn",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "taskbaralign",
-        "name": "Taskbar căn giữa (Win11)",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "taskbarsearch",
-        "name": "Hiện Search trên taskbar",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "taskview",
-        "name": "Hiện nút Task View",
         "default": False,
         "group": "WinUtil · Giao diện",
     },
@@ -1254,43 +1210,7 @@ POST_TWEAKS = [
         "default": False,
         "group": "WinUtil · Giao diện",
     },
-    {
-        "id": "numlock",
-        "name": "Bật Num Lock khi khởi động",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "scrollbars",
-        "name": "Luôn hiện thanh cuộn",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "mouseaccel",
-        "name": "Tắt tăng tốc chuột",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "windowsnap",
-        "name": "Bật Window Snapping",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "gamemode",
-        "name": "Bật Game Mode",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    {
-        "id": "longpaths",
-        "name": "Bật đường dẫn dài (>260 ký tự)",
-        "default": False,
-        "group": "WinUtil · Giao diện",
-    },
-    # ── WinUtil · Advanced Tweaks (C) ──
+    # ── WinUtil · Advanced (C) ──
     {
         "id": "classicmenu",
         "name": "Menu chuột phải kiểu cũ (Win11)",
@@ -1298,26 +1218,8 @@ POST_TWEAKS = [
         "group": "WinUtil · Nâng cao",
     },
     {
-        "id": "explorerhome",
-        "name": "Ẩn Home & Gallery trong Explorer",
-        "default": False,
-        "group": "WinUtil · Nâng cao",
-    },
-    {
         "id": "windowsai",
         "name": "Tắt & gỡ Windows AI/Copilot",
-        "default": False,
-        "group": "WinUtil · Nâng cao",
-    },
-    {
-        "id": "searchindex",
-        "name": "Tắt Windows Search Indexing (WSearch)",
-        "default": False,
-        "group": "WinUtil · Nâng cao",
-    },
-    {
-        "id": "teredo",
-        "name": "Tắt Teredo",
         "default": False,
         "group": "WinUtil · Nâng cao",
     },
@@ -1338,6 +1240,24 @@ _CDM_KEYS = (
 
 def _reg_add(path, name, typ, value):
     return ["reg", "add", path, "/v", name, "/t", typ, "/d", str(value), "/f"]
+
+
+def _reg_del(path, name):
+    return ["reg", "delete", path, "/v", name, "/f"]
+
+
+def _reg_set(path, name, typ, value):
+    if str(value) == "<RemoveEntry>":
+        return _reg_del(path, name)
+    return _reg_add(path, name, typ, value)
+
+
+def _reg_ops(items):
+    return [("run", _reg_set(p, n, t, v)) for (p, n, t, v) in items]
+
+
+def _ps_op(script, timeout=120):
+    return ("ps", script, timeout)
 
 
 def run_cmd(argv, timeout=60):
@@ -1361,25 +1281,7 @@ def run_cmd(argv, timeout=60):
         return 1, str(e)
 
 
-def _reg_del(path, name):
-    return ["reg", "delete", path, "/v", name, "/f"]
-
-
-def _reg_set(path, name, typ, value):
-    if str(value) == "<RemoveEntry>":
-        return _reg_del(path, name)
-    return _reg_add(path, name, typ, value)
-
-
-def _reg_ops(items):
-    return [("run", _reg_set(p, n, t, v)) for (p, n, t, v) in items]
-
-
-def _ps_op(script, timeout=120):
-    return ("ps", script, timeout)
-
-
-# ── Script PowerShell tham khảo từ ChrisTitusTech/winutil (config/tweaks.json) ──
+# ── Script PowerShell tham khảo từ ChrisTitusTech/winutil ──
 _PS_REFRESH = r"""
 try {
   $sig = '[DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);'
@@ -1418,100 +1320,6 @@ try { Set-MpPreference -SubmitSamplesConsent 1 -ErrorAction Stop } catch {
   if ($_.Exception.Message -notmatch '\b0x800106ba\b' -and $_.Exception.HResult -ne 0x800106BA) { throw }
 }
 [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '', 'Machine')
-"""
-
-_PS_FOLDER_DISC_ON = r"""
-$ErrorActionPreference = 'Stop'
-$bags = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags'
-$bagMRU = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
-$bagsReg = 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags'
-$bagMRUReg = 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
-$backup = Join-Path $env:LOCALAPPDATA 'Toolbox\FolderViews'
-New-Item -ItemType Directory -Path $backup -Force | Out-Null
-if (-not (Test-Path -LiteralPath (Join-Path $backup 'Saved'))) {
-  foreach ($pair in @(@($bags, $bagsReg, 'Bags.reg'), @($bagMRU, $bagMRUReg, 'BagMRU.reg'))) {
-    $dest = Join-Path $backup $pair[2]
-    if (Test-Path -LiteralPath $pair[0]) { & reg.exe export $pair[1] $dest /y | Out-Null }
-    else { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }
-  }
-  Set-Content -LiteralPath (Join-Path $backup 'Saved') -Value 'Original folder views saved' -Encoding ASCII
-}
-if (Test-Path -LiteralPath $bags) { Remove-Item -Path $bags -Recurse -Force }
-if (Test-Path -LiteralPath $bagMRU) { Remove-Item -Path $bagMRU -Recurse -Force }
-$allFolders = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell'
-if (-not (Test-Path -LiteralPath $allFolders)) { New-Item -Path $allFolders -Force | Out-Null }
-New-ItemProperty -Path $allFolders -Name 'FolderType' -Value 'NotSpecified' -PropertyType String -Force | Out-Null
-Write-Output 'Folder discovery disabled (sign out or restart to apply)'
-"""
-
-_PS_FOLDER_DISC_OFF = r"""
-$ErrorActionPreference = 'Stop'
-$bags = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags'
-$bagMRU = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
-$backup = Join-Path $env:LOCALAPPDATA 'Toolbox\FolderViews'
-if (-not (Test-Path -LiteralPath (Join-Path $backup 'Saved'))) { Write-Output 'No folder view backup - skipped'; exit 0 }
-if (Test-Path -LiteralPath $bags) { Remove-Item -Path $bags -Recurse -Force }
-if (Test-Path -LiteralPath $bagMRU) { Remove-Item -Path $bagMRU -Recurse -Force }
-foreach ($name in @('Bags.reg', 'BagMRU.reg')) {
-  $f = Join-Path $backup $name
-  if (Test-Path -LiteralPath $f) {
-    & reg.exe import $f | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "reg import failed: $name" }
-  }
-}
-Remove-Item -LiteralPath (Join-Path $backup 'Saved') -Force -ErrorAction SilentlyContinue
-Write-Output 'Folder views restored'
-"""
-
-_PS_STORE_SEARCH_ON = r"""
-$ErrorActionPreference = 'Stop'
-$storeData = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalState'
-if (-not (Test-Path -LiteralPath $storeData)) { Write-Output 'Store data not found - skipped'; exit 0 }
-$statePath = 'HKCU:\Software\Toolbox\StoreSearch'
-if (-not (Test-Path -LiteralPath $statePath)) { New-Item -Path $statePath -Force | Out-Null }
-$everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
-function Deny-StorePath([string]$regName, [string]$path, $rights) {
-  if ((Get-ItemProperty -LiteralPath $statePath -Name $regName -ErrorAction SilentlyContinue)) { return }
-  $item = Get-Item -LiteralPath $path -Force
-  $created = $item.CreationTimeUtc.Ticks
-  $acl = Get-Acl -LiteralPath $path
-  $orig = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-  $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($everyone, $rights, 'Deny'))
-  $applied = $acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Access)
-  $state = [ordered]@{ Created = $created; Original = $orig; Applied = $applied }
-  New-ItemProperty -LiteralPath $statePath -Name $regName -Value ($state | ConvertTo-Json -Compress) -PropertyType String -Force | Out-Null
-  if ($acl -is [System.Security.AccessControl.DirectorySecurity]) { [System.IO.DirectoryInfo]::new($path).SetAccessControl($acl) }
-  else { [System.IO.FileInfo]::new($path).SetAccessControl($acl) }
-}
-Deny-StorePath 'state_folder' $storeData ([System.Security.AccessControl.FileSystemRights]::WriteData)
-Get-ChildItem -LiteralPath $storeData -File -Force -ErrorAction SilentlyContinue | Where-Object Name -like 'store*.db' | ForEach-Object {
-  Deny-StorePath $_.Name $_.FullName ([System.Security.AccessControl.FileSystemRights]::FullControl)
-}
-Write-Output 'Store search results blocked'
-"""
-
-_PS_STORE_SEARCH_OFF = r"""
-$storeData = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalState'
-$statePath = 'HKCU:\Software\Toolbox\StoreSearch'
-if (-not (Test-Path -LiteralPath $statePath)) { Write-Output 'Nothing to restore'; exit 0 }
-$key = Get-Item -LiteralPath $statePath
-foreach ($regName in @($key.GetValueNames())) {
-  try {
-    $st = $key.GetValue($regName) | ConvertFrom-Json
-    $path = if ($regName -eq 'state_folder') { $storeData } else { Join-Path $storeData $regName }
-    if (Test-Path -LiteralPath $path) {
-      $item = Get-Item -LiteralPath $path -Force
-      if ($item.CreationTimeUtc.Ticks -eq [long]$st.Created) {
-        $acl = Get-Acl -LiteralPath $path
-        $acl.SetSecurityDescriptorSddlForm($st.Original, [System.Security.AccessControl.AccessControlSections]::Access)
-        if ($acl -is [System.Security.AccessControl.DirectorySecurity]) { [System.IO.DirectoryInfo]::new($path).SetAccessControl($acl) }
-        else { [System.IO.FileInfo]::new($path).SetAccessControl($acl) }
-      }
-    }
-  } catch {}
-}
-Remove-Item -LiteralPath $statePath -Recurse -Force -ErrorAction SilentlyContinue
-Write-Output 'Store search permissions restored'
 """
 
 _PS_CLASSIC_ON = r"""
@@ -1566,20 +1374,6 @@ try {
 exit 0
 """
 
-_PS_WSEARCH_STOP = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$s = Get-Service -Name WSearch -ErrorAction SilentlyContinue
-if ($s -and $s.Status -ne 'Stopped') { Stop-Service -Name WSearch -Force -ErrorAction SilentlyContinue }
-exit 0
-"""
-
-_PS_WSEARCH_START = r"""
-$ErrorActionPreference = 'SilentlyContinue'
-$s = Get-Service -Name WSearch -ErrorAction SilentlyContinue
-if ($s -and $s.StartType -ne 'Disabled' -and $s.Status -ne 'Running') { Start-Service -Name WSearch -ErrorAction SilentlyContinue }
-exit 0
-"""
-
 _PS_NTP = r"""
 $ErrorActionPreference = 'Stop'
 Start-Service w32time -ErrorAction SilentlyContinue
@@ -1591,13 +1385,67 @@ if ($LASTEXITCODE -ne 0) { Write-Output 'NTP configured (resync skipped)'; exit 
 Write-Output 'NTP configured and resynced'
 """
 
-
-def _paths(items):
-    return _reg_ops(items)
-
-
 _TWEAK_OPS = {
-    # A. Essential Tweaks
+    # S3: đúng 3 hiệu ứng — Show shadows under windows, Show thumbnails instead of icons, Smooth edges of screen fonts
+    "visfx": _reg_ops(
+        [
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects",
+                "VisualFXSetting",
+                "REG_DWORD",
+                3,
+            ),
+            (
+                r"HKCU\Control Panel\Desktop",
+                "UserPreferencesMask",
+                "REG_BINARY",
+                "9012078010000000",
+            ),
+            (r"HKCU\Control Panel\Desktop", "FontSmoothing", "REG_SZ", "2"),
+            (r"HKCU\Control Panel\Desktop", "FontSmoothingType", "REG_DWORD", 2),
+            (r"HKCU\Control Panel\Desktop", "DragFullWindows", "REG_SZ", "0"),
+            (r"HKCU\Control Panel\Desktop\WindowMetrics", "MinAnimate", "REG_SZ", "0"),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "IconsOnly",
+                "REG_DWORD",
+                0,
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "ListviewAlphaSelect",
+                "REG_DWORD",
+                0,
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "ListviewShadow",
+                "REG_DWORD",
+                0,
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "TaskbarAnimations",
+                "REG_DWORD",
+                0,
+            ),
+            (
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+                "TaskbarMn",
+                "REG_DWORD",
+                0,
+            ),
+            (r"HKCU\Software\Microsoft\Windows\DWM", "EnableAeroPeek", "REG_DWORD", 0),
+            (
+                r"HKCU\Software\Microsoft\Windows\DWM",
+                "AlwaysHibernateThumbnails",
+                "REG_DWORD",
+                0,
+            ),
+        ]
+    )
+    + [_ps_op(_PS_REFRESH, 30)],
+    # A. Essential
     "activity": _reg_ops(
         [
             (
@@ -1736,28 +1584,6 @@ _TWEAK_OPS = {
             )
         ]
     ),
-    "explorerdisc": [_ps_op(_PS_FOLDER_DISC_ON, 90)],
-    "endtask": _reg_ops(
-        [
-            (
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings",
-                "TaskbarEndTask",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    "startlayout": _reg_ops(
-        [
-            (
-                r"HKLM\SYSTEM\ControlSet001\Control\FeatureManagement\Overrides\8\3036241548",
-                "EnabledState",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    "storesearch": [_ps_op(_PS_STORE_SEARCH_ON, 90)],
     "wpbt": _reg_ops(
         [
             (
@@ -1778,7 +1604,7 @@ _TWEAK_OPS = {
             )
         ]
     ),
-    # B. Customize Preferences
+    # B. Giao diện
     "darkmode": _reg_ops(
         [
             (
@@ -1811,36 +1637,6 @@ _TWEAK_OPS = {
             (
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
                 "Hidden",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    "taskbaralign": _reg_ops(
-        [
-            (
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
-                "TaskbarAl",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    "taskbarsearch": _reg_ops(
-        [
-            (
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search",
-                "SearchboxTaskbarMode",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    "taskview": _reg_ops(
-        [
-            (
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
-                "ShowTaskViewButton",
                 "REG_DWORD",
                 1,
             )
@@ -1895,75 +1691,8 @@ _TWEAK_OPS = {
     "stickykeys": _reg_ops(
         [(r"HKCU\Control Panel\Accessibility\StickyKeys", "Flags", "REG_DWORD", 506)]
     ),
-    "numlock": _reg_ops(
-        [
-            (
-                r"HKU\.Default\Control Panel\Keyboard",
-                "InitialKeyboardIndicators",
-                "REG_SZ",
-                "2",
-            ),
-            (
-                r"HKCU\Control Panel\Keyboard",
-                "InitialKeyboardIndicators",
-                "REG_SZ",
-                "2",
-            ),
-        ]
-    ),
-    "scrollbars": _reg_ops(
-        [(r"HKCU\Control Panel\Accessibility", "DynamicScrollbars", "REG_DWORD", 0)]
-    ),
-    "mouseaccel": _reg_ops(
-        [
-            (r"HKCU\Control Panel\Mouse", "MouseSpeed", "REG_SZ", "0"),
-            (r"HKCU\Control Panel\Mouse", "MouseThreshold1", "REG_SZ", "0"),
-            (r"HKCU\Control Panel\Mouse", "MouseThreshold2", "REG_SZ", "0"),
-        ]
-    ),
-    "windowsnap": _reg_ops(
-        [(r"HKCU\Control Panel\Desktop", "WindowArrangementActive", "REG_SZ", "1")]
-    ),
-    "gamemode": _reg_ops(
-        [
-            (r"HKCU\Software\Microsoft\GameBar", "AllowAutoGameMode", "REG_DWORD", 1),
-            (r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", "REG_DWORD", 1),
-        ]
-    ),
-    "longpaths": _reg_ops(
-        [
-            (
-                r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem",
-                "LongPathsEnabled",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    ),
-    # C. Advanced Tweaks
+    # C. Nâng cao
     "classicmenu": [_ps_op(_PS_CLASSIC_ON, 90)],
-    "explorerhome": _reg_ops(
-        [
-            (
-                r"HKCU\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}",
-                "System.IsPinnedToNameSpaceTree",
-                "REG_DWORD",
-                0,
-            ),
-            (
-                r"HKCU\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}",
-                "System.IsPinnedToNameSpaceTree",
-                "REG_DWORD",
-                0,
-            ),
-            (
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
-                "LaunchTo",
-                "REG_DWORD",
-                1,
-            ),
-        ]
-    ),
     "windowsai": _reg_ops(
         [
             (
@@ -1981,46 +1710,17 @@ _TWEAK_OPS = {
         ]
     )
     + [_ps_op(_PS_WINAI_ON, 240)],
-    "searchindex": _reg_ops(
-        [(r"HKLM\SYSTEM\CurrentControlSet\Services\WSearch", "Start", "REG_DWORD", 4)]
-    )
-    + [_ps_op(_PS_WSEARCH_STOP, 60)],
-    "teredo": _reg_ops(
-        [
-            (
-                r"HKLM\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters",
-                "DisabledComponents",
-                "REG_DWORD",
-                1,
-            )
-        ]
-    )
-    + [("run", ["netsh", "interface", "teredo", "set", "state", "disabled"])],
 }
 
 _TWEAK_UNDO_PS = {
     "telemetry": _PS_TELEMETRY_OFF,
     "darkmode": _PS_REFRESH,
-    "explorerdisc": _PS_FOLDER_DISC_OFF,
-    "storesearch": _PS_STORE_SEARCH_OFF,
+    "visfx": _PS_REFRESH,
     "classicmenu": _PS_CLASSIC_OFF,
-    "searchindex": _PS_WSEARCH_START,
-    "teredo": "netsh interface teredo set state default | Out-Null",
 }
 
-_TWEAK_PS_TIMEOUT = {
-    "windowsai": 240,
-    "telemetry": 90,
-    "explorerdisc": 90,
-    "storesearch": 90,
-}
-_EXPLORER_RESTART_TIDS = {
-    "showext",
-    "hiddenfiles",
-    "taskbaralign",
-    "startrecs",
-    "explorerhome",
-}
+_TWEAK_PS_TIMEOUT = {"windowsai": 240, "telemetry": 90}
+_EXPLORER_RESTART_TIDS = {"showext", "hiddenfiles", "startrecs"}
 
 
 def _explorer_restart(runner=None):
@@ -2037,9 +1737,8 @@ def _explorer_restart(runner=None):
 
 
 def tweak_ops(tid):
-    """Danh sách op của 1 tweak: ('run', argv) | ('open', exe) | ('efi',) | ('ps', script, timeout).
-    KeyError nếu id lạ. Khớp từng lệnh với one.bat/WinUtil — chỉ bỏ ghi đôi HKU\\<SID>
-    (plan A4: elevate cùng user thì HKCU == HKU\\<SID>)."""
+    """Danh sách op của 1 tweak: ('run', argv) | ('open', exe) | ('ps', script, timeout).
+    KeyError nếu id lạ. Khớp từng lệnh với one.bat/WinUtil."""
     if tid == "hiber":
         return [
             ("run", ["powercfg", "/hibernate", "off"]),
@@ -2053,10 +1752,6 @@ def tweak_ops(tid):
                 ),
             ),
         ]
-    if tid == "efi":
-        return [("efi",)]
-    if tid == "visfx":
-        return [("open", "SystemPropertiesPerformance.exe")]
     if tid == "cortana":
         ops = [
             (
@@ -2104,8 +1799,6 @@ def tweak_ops(tid):
             # 2 key HKCU phía trên là kiểu one.bat/Settings
             ("run", _reg_add(pol, "LetAppsRunInBackground", "REG_DWORD", 2)),
         ]
-    if tid == "msconfig":
-        return [("open", "msconfig.exe")]
     if tid in _TWEAK_OPS:
         return [op for op in _TWEAK_OPS[tid]]
     raise KeyError(tid)
@@ -2256,9 +1949,6 @@ def run_tweak(tid, runner=None, log=None):
                 ok = False
                 log("   ❌ Không mở được %s: %s" % (exe, e), "danger")
             continue
-        if kind == "efi":
-            log('   ℹ Ổ EFI cần xác nhận — bấm "🔍 Quét ổ EFI".', "n")
-            continue
         if kind == "ps":
             script = op[1]
             timeout = op[2] if len(op) > 2 else 120
@@ -2335,10 +2025,18 @@ def _clean_temp_dirs(dirs):
 
 
 def run_tweak_action(aid, runner=None, log=None, temp_dirs=None, spawn=None):
-    """Các tác vụ một lần (không có undo): disk_cleanup, temp_cleanup, ntp_pool."""
+    """Các tác vụ một lần: disk_cleanup, temp_cleanup, ntp_pool, msconfig."""
     runner = runner or run_cmd
     log = log or (lambda text, tag="n": None)
     spawn = spawn or (lambda argv: subprocess.Popen(argv))
+    if aid == "msconfig":
+        try:
+            spawn(["msconfig.exe"])
+            log("   ▶ Đã mở msconfig.", "cyber")
+            return True, "Đã mở msconfig."
+        except Exception as e:
+            log("   ❌ Không mở được msconfig: %s" % e, "danger")
+            return False, "Không mở được msconfig: %s" % e
     if aid == "temp_cleanup":
         dirs = (
             temp_dirs
@@ -2419,6 +2117,8 @@ def _bridge_tweak_action(a, emit):
         emit({"event": "done", "ok": bool(ok), "error": "" if ok else str(msg)})
     except Exception as exc:
         emit({"event": "done", "ok": False, "error": str(exc)})
+
+
 def list_efi_partitions(runner=None, sysdrive=None):
     """Quét phân vùng EFI/Recovery đang bị gán ổ letter (trừ ổ hệ thống).
     Trả (ok, items): ok=False nếu PowerShell lỗi/timeout — KHÁC với rỗng thật;
@@ -5619,34 +5319,6 @@ def bridge_handle(req):
                 rp = {"ok": False, "message": str(exc)}
         out = []
         for tid in ids:
-            if tid == "efi":
-                # Tweak EFI cần quét + ẩn phân vùng (UI đã xác nhận trước khi gọi).
-                try:
-                    scan_ok, items = list_efi_partitions()
-                    if not scan_ok:
-                        out.append(
-                            {
-                                "id": tid,
-                                "ok": False,
-                                "error": "Không quét được phân vùng EFI/Recovery",
-                            }
-                        )
-                    elif not items:
-                        out.append({"id": tid, "ok": True, "snapshot": 0})
-                    else:
-                        n_ok, n_fail = hide_partitions(items)
-                        out.append(
-                            {
-                                "id": tid,
-                                "ok": n_fail == 0,
-                                "snapshot": 0,
-                                "hidden": n_ok,
-                                "total": len(items),
-                            }
-                        )
-                except Exception as exc:
-                    out.append({"id": tid, "ok": False, "error": str(exc)})
-                continue
             try:
                 snap = snapshot_tweak(tid)
                 out.append(

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
@@ -114,7 +114,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "2.8.0";
+const APP_VERSION: &str = "2.9.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -224,52 +224,31 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// (id backend, tên, nhóm, mặc định tick) — tham khảo ChrisTitusTech/winutil
-const TWEAKS: [(&str, &str, &str, bool); 41] = [
-    ("hiber", "Tắt Hibernate & Fast Startup", "Hệ thống", true),
-    ("efi", "Ẩn phân vùng EFI/Recovery", "Hệ thống", true),
-    ("visfx", "Mở Visual Effects", "Hệ thống", false),
-    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", "Hệ thống", true),
-    ("menu", "Tối ưu menu & tắt máy", "Hệ thống", true),
-    ("bg", "Tắt app chạy nền", "Hệ thống", true),
-    ("msconfig", "Mở msconfig", "Hệ thống", false),
-    // A. Essential Tweaks
-    ("activity", "Tắt Activity History", "WinUtil · Essential", false),
-    ("widgets", "Gỡ Widgets khỏi taskbar", "WinUtil · Essential", false),
-    ("location", "Tắt theo dõi vị trí", "WinUtil · Essential", false),
-    ("consumer", "Tắt Consumer Features (gợi ý app)", "WinUtil · Essential", false),
-    ("telemetry", "Tắt Telemetry (nâng cao)", "WinUtil · Essential", false),
-    ("deliveryopt", "Tắt Delivery Optimization", "WinUtil · Essential", false),
-    ("explorerdisc", "Tắt tự nhận diện thư mục Explorer", "WinUtil · Essential", false),
-    ("endtask", "Bật End Task khi chuột phải taskbar", "WinUtil · Essential", false),
-    ("startlayout", "Bật layout Start Menu cũ (25H2)", "WinUtil · Essential", false),
-    ("storesearch", "Tắt gợi ý tìm kiếm Microsoft Store", "WinUtil · Essential", false),
-    ("wpbt", "Tắt WPBT (binary từ firmware)", "WinUtil · Essential", false),
-    ("devicemeta", "Chặn app đi kèm thiết bị", "WinUtil · Essential", false),
-    // B. Customize Preferences
-    ("darkmode", "Dark theme Windows", "WinUtil · Giao diện", false),
-    ("showext", "Hiện đuôi file trong Explorer", "WinUtil · Giao diện", false),
-    ("hiddenfiles", "Hiện file ẩn", "WinUtil · Giao diện", false),
-    ("taskbaralign", "Taskbar căn giữa (Win11)", "WinUtil · Giao diện", false),
-    ("taskbarsearch", "Hiện Search trên taskbar", "WinUtil · Giao diện", false),
-    ("taskview", "Hiện nút Task View", "WinUtil · Giao diện", false),
-    ("bingsearch", "Tắt Bing Search trên Start/Search", "WinUtil · Giao diện", false),
-    ("startrecs", "Tắt gợi ý Start Menu", "WinUtil · Giao diện", false),
-    ("settingshome", "Ẩn trang Home của Settings", "WinUtil · Giao diện", false),
-    ("lockscreen", "Tắt màn hình khóa (Lock Screen)", "WinUtil · Giao diện", false),
-    ("stickykeys", "Tắt Sticky Keys (Shift 5 lần)", "WinUtil · Giao diện", false),
-    ("numlock", "Bật Num Lock khi khởi động", "WinUtil · Giao diện", false),
-    ("scrollbars", "Luôn hiện thanh cuộn", "WinUtil · Giao diện", false),
-    ("mouseaccel", "Tắt tăng tốc chuột", "WinUtil · Giao diện", false),
-    ("windowsnap", "Bật Window Snapping", "WinUtil · Giao diện", false),
-    ("gamemode", "Bật Game Mode", "WinUtil · Giao diện", false),
-    ("longpaths", "Bật đường dẫn dài (>260 ký tự)", "WinUtil · Giao diện", false),
-    // C. Advanced Tweaks
-    ("classicmenu", "Menu chuột phải kiểu cũ (Win11)", "WinUtil · Nâng cao", false),
-    ("explorerhome", "Ẩn Home & Gallery trong Explorer", "WinUtil · Nâng cao", false),
-    ("windowsai", "Tắt & gỡ Windows AI/Copilot", "WinUtil · Nâng cao", false),
-    ("searchindex", "Tắt Windows Search Indexing (WSearch)", "WinUtil · Nâng cao", false),
-    ("teredo", "Tắt Teredo", "WinUtil · Nâng cao", false),
+// (id backend, tên, mặc định tick) — 23 tweak đã lọc gọn
+const TWEAKS: [(&str, &str, bool); 23] = [
+    ("hiber", "Tắt Hibernate & Fast Startup", true),
+    ("visfx", "Hiệu ứng: bóng cửa sổ + ảnh thu nhỏ + mượt chữ", false),
+    ("cortana", "Tắt Cortana & gợi ý/quảng cáo", true),
+    ("menu", "Tối ưu menu & tắt máy", true),
+    ("bg", "Tắt app chạy nền", true),
+    ("activity", "Tắt Activity History", false),
+    ("widgets", "Gỡ Widgets khỏi taskbar", false),
+    ("location", "Tắt theo dõi vị trí", false),
+    ("consumer", "Tắt Consumer Features (gợi ý app)", false),
+    ("telemetry", "Tắt Telemetry (nâng cao)", false),
+    ("deliveryopt", "Tắt Delivery Optimization", false),
+    ("wpbt", "Tắt WPBT (binary từ firmware)", false),
+    ("devicemeta", "Chặn app đi kèm thiết bị", false),
+    ("darkmode", "Dark theme Windows", false),
+    ("showext", "Hiện đuôi file trong Explorer", false),
+    ("hiddenfiles", "Hiện file ẩn", false),
+    ("bingsearch", "Tắt Bing Search trên Start/Search", false),
+    ("startrecs", "Tắt gợi ý Start Menu", false),
+    ("settingshome", "Ẩn trang Home của Settings", false),
+    ("lockscreen", "Tắt màn hình khóa (Lock Screen)", false),
+    ("stickykeys", "Tắt Sticky Keys (Shift 5 lần)", false),
+    ("classicmenu", "Menu chuột phải kiểu cũ (Win11)", false),
+    ("windowsai", "Tắt & gỡ Windows AI/Copilot", false),
 ];
 
 const OFFICE_VERSIONS: [(&str, &str, &str); 4] = [
@@ -551,7 +530,7 @@ impl Default for App {
             off_text: "Chưa kiểm tra".into(),
             off_ok: None,
             off_detail: String::new(),
-            tweaks: TWEAKS.iter().map(|t| t.3).collect(),
+            tweaks: TWEAKS.iter().map(|t| t.2).collect(),
             restore_point: true,
             confirm_action: None,
             restore_points: Vec::new(),
@@ -1384,7 +1363,7 @@ impl App {
 
     fn subscription(state: &App) -> Subscription<Message> {
         let tick = if state.busy {
-            iced::time::every(Duration::from_millis(25)).map(|_| Message::Tick)
+            iced::time::every(Duration::from_millis(50)).map(|_| Message::Tick)
         } else {
             Subscription::none()
         };
@@ -1809,6 +1788,7 @@ impl App {
                     "disk_cleanup" => "Dọn Disk Cleanup + WinSxS",
                     "temp_cleanup" => "Xoá file tạm",
                     "ntp_pool" => "Sửa NTP pool.ntp.org",
+                    "msconfig" => "Mở msconfig",
                     other => other,
                 };
                 if self.start_backend("tweak_action", json!({"id": aid})) {
@@ -2114,7 +2094,7 @@ impl App {
             column![
                 text("ENGINE").size(11).color(pal().primary).font(bold()),
                 text("Rust UI · iced 0.14").size(12).color(pal().muted),
-                text(format!("v2.8.0 · {}", self.backend_version))
+                text(format!("v2.9.0 · {}", self.backend_version))
                     .size(11)
                     .color(pal().dim),
                 btn_small_secondary(
@@ -2147,7 +2127,7 @@ impl App {
                         .content_fit(iced::ContentFit::Contain),
                     column![
                         text("Toolbox").size(17).color(pal().text).font(bold()),
-                        text("v2.8.0").size(11).color(pal().dim),
+                        text("v2.9.0").size(11).color(pal().dim),
                     ]
                     .spacing(0),
                 ]
@@ -2754,45 +2734,11 @@ impl App {
     }
 
     fn view_tweaks(&self) -> Element<'_, Message> {
-        let mut rows: Vec<Element<'_, Message>> = Vec::new();
-        let mut last_group = "";
-        for (i, (_id, name, group, _default)) in TWEAKS.iter().enumerate() {
-            if *group != last_group {
-                last_group = group;
-                rows.push(
-                    container(label_colored(group, pal().primary)).padding([8, 2]).into(),
-                );
-            }
-            rows.push(tweak_row(i, name, self.tweaks[i]));
-        }
-
-        let tweak_card = card(column![
-            label("TÙY CHỌN HỆ THỐNG"),
-            text("Tham khảo bộ tweak ChrisTitusTech/winutil (A/B/C). Registry được snapshot trước khi sửa để hoàn tác; một số tweak WinUtil dùng script PowerShell riêng. Cần quyền Admin.")
-                .size(12)
-                .color(pal().muted),
-            container(
-                checkbox(self.restore_point)
-                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
-                    .on_toggle(|_| Message::ToggleRestorePoint)
-                    .size(16)
-                    .text_size(13)
-                    .style(checkbox_style),
-            )
-            .padding([4, 2]),
-            row![
-                btn_primary("Áp dụng đã chọn", Message::ApplyTweaks),
-                btn_secondary("Hoàn tác", Message::UndoTweaks),
-                btn_secondary("Tạo Restore Point", Message::RestorePoint),
-            ]
-            .spacing(8),
-            container(space::horizontal())
-                .width(Length::Fill)
-                .height(Length::Fixed(1.0))
-                .style(divider_style),
-            column(rows).spacing(2),
-        ]
-        .spacing(10));
+        let rows: Vec<Element<'_, Message>> = TWEAKS
+            .iter()
+            .enumerate()
+            .map(|(i, (_id, name, _default))| tweak_row(i, name, self.tweaks[i]))
+            .collect();
 
         let mut rp_rows: Vec<Element<'_, Message>> = Vec::new();
         for p in &self.restore_points {
@@ -2835,30 +2781,36 @@ impl App {
                 .height(Length::Fixed(h))
                 .into()
         };
-        let restore_card = card(column![
-            row![
-                label("ĐIỂM KHÔI PHỤC HỆ THỐNG"),
-                space::horizontal(),
-                btn_secondary("Tải lại", Message::RefreshRestorePoints),
-            ]
-            .align_y(iced::Center),
-            text("Windows System Restore — chọn 1 điểm rồi khôi phục hoặc xoá (cần quyền Admin; khôi phục sẽ khởi động lại).")
+        let main_card = card(column![
+            label("SAU CÀI WIN"),
+            text("Tinh chỉnh hệ thống + tweak WinUtil trong 1 vùng duy nhất. Registry được snapshot để hoàn tác; một số tweak dùng PowerShell riêng. Cần quyền Admin.")
                 .size(12)
                 .color(pal().muted),
-            rp_body,
+            container(
+                checkbox(self.restore_point)
+                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
+                    .on_toggle(|_| Message::ToggleRestorePoint)
+                    .size(16)
+                    .text_size(13)
+                    .style(checkbox_style),
+            )
+            .padding([4, 2]),
             row![
-                btn_danger(
-                    "Khôi phục về điểm đã chọn",
-                    Message::ApplyRestorePoint
-                ),
-                btn_secondary("Xoá điểm đã chọn", Message::DeleteRestorePoint),
+                btn_primary("Áp dụng đã chọn", Message::ApplyTweaks),
+                btn_secondary("Hoàn tác", Message::UndoTweaks),
+                btn_secondary("Tạo Restore Point", Message::RestorePoint),
             ]
             .spacing(8),
-        ]
-        .spacing(10));
-
-        let tools_card = card(column![
-            label("CÔNG CỤ THÊM"),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            column(rows).spacing(2),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            label_colored("CÔNG CỤ", pal().primary),
             action_row(
                 "Quét các phân vùng EFI/Recovery đang gắn chữ cái ổ",
                 "Quét ổ EFI",
@@ -2869,6 +2821,12 @@ impl App {
                 "Ẩn chữ cái ổ EFI/Recovery (mountvol /D — không xoá dữ liệu)",
                 "Ẩn ổ EFI/Recovery",
                 Message::EfiHide,
+                false,
+            ),
+            action_row(
+                "Mở msconfig (Startup / Services / Boot)",
+                "Mở msconfig",
+                Message::TweakAction("msconfig"),
                 false,
             ),
             action_row(
@@ -2895,6 +2853,25 @@ impl App {
                 Message::TweakAction("ntp_pool"),
                 false,
             ),
+            container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fixed(1.0))
+                .style(divider_style),
+            row![
+                label_colored("ĐIỂM KHÔI PHỤC HỆ THỐNG", pal().primary),
+                space::horizontal(),
+                btn_secondary("Tải lại", Message::RefreshRestorePoints),
+            ]
+            .align_y(iced::Center),
+            text("Windows System Restore — chọn 1 điểm rồi khôi phục hoặc xoá (cần quyền Admin; khôi phục sẽ khởi động lại).")
+                .size(12)
+                .color(pal().muted),
+            rp_body,
+            row![
+                btn_danger("Khôi phục về điểm đã chọn", Message::ApplyRestorePoint),
+                btn_secondary("Xoá điểm đã chọn", Message::DeleteRestorePoint),
+            ]
+            .spacing(8),
         ]
         .spacing(10));
 
@@ -2902,13 +2879,8 @@ impl App {
         if let Some(kind) = self.confirm_action {
             left.push(confirm_banner(kind));
         }
-        left.push(tweak_card);
-        left.push(restore_card);
-        left.push(tools_card);
-        self.two_col(
-            column(left).spacing(14).into(),
-            self.view_activity(),
-        )
+        left.push(main_card);
+        self.two_col(column(left).spacing(14).into(), self.view_activity())
     }
 
     fn view_vnu(&self) -> Element<'_, Message> {
@@ -3197,6 +3169,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 const MIN_WIN_W: i32 = 980;
 const MIN_WIN_H: i32 = 620;
 
@@ -3569,6 +3542,7 @@ unsafe extern "system" {
     fn GetWindowRect(hwnd: Hwnd, rect: *mut WinRect) -> i32;
     fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    fn IsWindow(hwnd: Hwnd) -> i32;
     fn IsZoomed(hwnd: Hwnd) -> i32;
     fn IsIconic(hwnd: Hwnd) -> i32;
     fn SystemParametersInfoW(action: u32, param: u32, out: *mut WinRect, winini: u32) -> i32;
@@ -3635,11 +3609,22 @@ unsafe extern "system" fn find_window_cb(hwnd: Hwnd, lparam: isize) -> i32 {
 }
 
 fn find_main_window(skip_self: bool) -> Option<Hwnd> {
+    if !skip_self {
+        let cached = MAIN_HWND.load(Ordering::Relaxed) as Hwnd;
+        if !cached.is_null() && unsafe { IsWindow(cached) != 0 } {
+            return Some(cached);
+        }
+    }
     let mut ctx = FindCtx {
         skip_self,
         found: None,
     };
     unsafe { EnumWindows(find_window_cb, &mut ctx as *mut FindCtx as isize) };
+    if !skip_self {
+        if let Some(h) = ctx.found {
+            MAIN_HWND.store(h as isize, Ordering::Relaxed);
+        }
+    }
     ctx.found
 }
 
@@ -4183,6 +4168,18 @@ fn kill_process_tree(pid: u32) -> bool {
 }
 
 fn free_disk_info() -> (String, bool) {
+    static CACHE: LazyLock<Mutex<(Instant, String, bool)>> = LazyLock::new(|| {
+        Mutex::new((
+            Instant::now() - Duration::from_secs(10),
+            String::new(),
+            false,
+        ))
+    });
+    if let Ok(g) = CACHE.lock() {
+        if g.0.elapsed() < Duration::from_secs(3) && !g.1.is_empty() {
+            return (g.1.clone(), g.2);
+        }
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetDiskFreeSpaceExW(
@@ -4206,10 +4203,12 @@ fn free_disk_info() -> (String, bool) {
         return ("Ổ đĩa: không đọc được dung lượng trống".to_string(), false);
     }
     let gb = avail as f64 / (1024.0 * 1024.0 * 1024.0);
-    (
-        format!("Ổ đĩa trống: {gb:.1} GB"),
-        gb < 1.0,
-    )
+    let label = format!("Ổ đĩa trống: {gb:.1} GB");
+    let low = gb < 1.0;
+    if let Ok(mut g) = CACHE.lock() {
+        *g = (Instant::now(), label.clone(), low);
+    }
+    (label, low)
 }
 
 const BACKEND_FILE: &str = "toolbox_backend.py";

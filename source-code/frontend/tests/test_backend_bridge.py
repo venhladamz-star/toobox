@@ -95,19 +95,65 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "2.8.0", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "2.9.0", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
     )
     ok("APP_SOURCES = 16", len(mod.APP_SOURCES) == 16)
     ok(
-        "POST_TWEAKS = 41 (7 gốc + WinUtil A/B/C)",
-        len(mod.POST_TWEAKS) == 41
-        and [t["id"] for t in mod.POST_TWEAKS[:7]]
-        == ["hiber", "efi", "visfx", "cortana", "menu", "bg", "msconfig"]
-        and len({t["id"] for t in mod.POST_TWEAKS}) == 41
-        and all(t.get("group") for t in mod.POST_TWEAKS),
+        "POST_TWEAKS = 23 (đã lược bỏ các tweak Win11/ít dùng)",
+        len(mod.POST_TWEAKS) == 23
+        and [t["id"] for t in mod.POST_TWEAKS]
+        == [
+            "hiber",
+            "visfx",
+            "cortana",
+            "menu",
+            "bg",
+            "activity",
+            "widgets",
+            "location",
+            "consumer",
+            "telemetry",
+            "deliveryopt",
+            "wpbt",
+            "devicemeta",
+            "darkmode",
+            "showext",
+            "hiddenfiles",
+            "bingsearch",
+            "startrecs",
+            "settingshome",
+            "lockscreen",
+            "stickykeys",
+            "classicmenu",
+            "windowsai",
+        ]
+        and not any(
+            t["id"]
+            in (
+                "efi",
+                "msconfig",
+                "explorerdisc",
+                "endtask",
+                "startlayout",
+                "storesearch",
+                "taskbaralign",
+                "taskbarsearch",
+                "taskview",
+                "numlock",
+                "scrollbars",
+                "mouseaccel",
+                "windowsnap",
+                "gamemode",
+                "longpaths",
+                "explorerhome",
+                "searchindex",
+                "teredo",
+            )
+            for t in mod.POST_TWEAKS
+        ),
     )
     ok(
         "mọi tweak đều có ops hợp lệ",
@@ -289,11 +335,32 @@ def main():
     # tweak_ops + snapshot/undo với runner giả
     ok("tweak_ops menu = 6", len(mod.tweak_ops("menu")) == 6)
     ok(
-        "tweak_ops others",
+        "tweak_ops others + visfx 3 hiệu ứng",
         len(mod.tweak_ops("hiber")) == 2
         and len(mod.tweak_ops("cortana")) == 9
-        and mod.tweak_ops("efi") == [("efi",)],
+        and len(mod.tweak_ops("visfx")) == 14
+        and any(
+            op[0] == "run"
+            and "UserPreferencesMask" in op[1]
+            and "9012078010000000" in op[1]
+            for op in mod.tweak_ops("visfx")
+        )
+        and any(
+            op[0] == "run" and "IconsOnly" in op[1] for op in mod.tweak_ops("visfx")
+        )
+        and any(
+            op[0] == "run" and "FontSmoothing" in op[1] for op in mod.tweak_ops("visfx")
+        ),
     )
+    for removed_id in ("efi", "msconfig", "storesearch", "teredo"):
+        try:
+            mod.tweak_ops(removed_id)
+            ok("tweak_ops đã xoá " + removed_id, False)
+            break
+        except KeyError:
+            pass
+    else:
+        ok("tweak_ops đã xoá các id không còn dùng", True)
     calls = []
 
     def fake_runner(argv, timeout=60):
@@ -348,28 +415,42 @@ def main():
             and any(c[0] == "powershell" for c in calls),
         )
         calls.clear()
-        snap_store = Path(td) / "storesearch.json"
-        data_store = mod.snapshot_tweak("storesearch", snap_path=snap_store)
+        snap_cls = Path(td) / "classicmenu.json"
+        data_cls = mod.snapshot_tweak("classicmenu", snap_path=snap_cls)
         ok(
-            "storesearch snapshot không registry nhưng vẫn có file undo",
-            snap_store.exists()
-            and data_store["entries"] == []
-            and mod.has_tweak_snapshot("storesearch") in (True, False),
+            "classicmenu snapshot không registry nhưng vẫn có file undo",
+            snap_cls.exists() and data_cls["entries"] == [],
         )
         ok(
-            "undo storesearch chạy script PowerShell",
-            mod.undo_tweak("storesearch", runner=fake_runner, snap_path=snap_store)
+            "undo classicmenu chạy script PowerShell",
+            mod.undo_tweak("classicmenu", runner=fake_runner, snap_path=snap_cls)
             is True
             and len(calls) == 1
             and calls[0][0] == "powershell",
         )
         calls.clear()
         ok(
-            "run_tweak script op (storesearch)",
-            mod.run_tweak("storesearch", runner=fake_runner) is True
+            "run_tweak script op (classicmenu)",
+            mod.run_tweak("classicmenu", runner=fake_runner) is True
             and len(calls) == 1
             and calls[0][0] == "powershell"
-            and "Store" in " ".join(calls[0]),
+            and "86ca1aa0" in " ".join(calls[0]),
+        )
+        calls.clear()
+        snap_vfx = Path(td) / "visfx.json"
+        data_vfx = mod.snapshot_tweak(
+            "visfx",
+            query=lambda p, n: {"exists": True, "type": "REG_SZ", "value": "old"},
+            snap_path=snap_vfx,
+        )
+        ok(
+            "visfx snapshot 13 registry + undo khôi phục",
+            snap_vfx.exists()
+            and len(data_vfx["entries"]) == 13
+            and mod.undo_tweak("visfx", runner=fake_runner, snap_path=snap_vfx) is True
+            and len(calls) == 14  # 13 reg add + 1 powershell refresh
+            and calls[-1][0] == "powershell",
+            f"calls={len(calls)}",
         )
 
     # WinUtil actions: temp cleanup, NTP, disk cleanup (runner/spawn giả)
@@ -413,6 +494,15 @@ def main():
         and any("StartComponentCleanup" in " ".join(a[0]) for a in action_calls)
         and spawned == [["cleanmgr.exe", "/d", "C:", "/VERYLOWDISK"]],
         str((action_calls, spawned)),
+    )
+    ms_spawn = []
+    ok_ms, _ = mod.run_tweak_action(
+        "msconfig", spawn=lambda argv: ms_spawn.append(argv)
+    )
+    ok(
+        "msconfig action mở msconfig.exe",
+        ok_ms is True and ms_spawn == [["msconfig.exe"]],
+        str(ms_spawn),
     )
     ev_act = []
     orig_run_action = mod.run_tweak_action
@@ -638,7 +728,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "2.8.0"
+            and v["data"]["version"] == "2.9.0"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -659,7 +749,7 @@ def main():
         tweaks = json.loads(lines[0])["data"]["tweaks"]
         ok(
             "tweaks",
-            len(tweaks) == 41
+            len(tweaks) == 23
             and tweaks[0]["id"] == "hiber"
             and tweaks[0]["default"] is True
             and all("group" in t for t in tweaks),
@@ -743,7 +833,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.8.0" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "2.9.0" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
