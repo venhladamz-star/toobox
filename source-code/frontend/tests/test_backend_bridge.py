@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.1", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.2", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -710,12 +710,15 @@ def main():
         fexe.write_bytes(fdata)
         paths_f = {"ffmpeg_dir": str(fdir), "ffmpeg_exe": str(fexe)}
         ok(
-            "_ffmpeg_sha_ok migration tạo file hash",
-            mod._ffmpeg_sha_ok(paths_f) is True
-            and (fdir / "ffmpeg_sha256.txt").read_text(encoding="utf-8")
-            == hashlib.sha256(fdata).hexdigest(),
+            "_ffmpeg_sha_ok thiếu hash → fail-closed (không TOFU)",
+            mod._ffmpeg_sha_ok(paths_f) is False
+            and not (fdir / "ffmpeg_sha256.txt").exists(),
         )
-        ok("_ffmpeg_sha_ok khớp sau khi ghi", mod._ffmpeg_sha_ok(paths_f) is True)
+        mod._ffmpeg_write_sha(paths_f)
+        ok(
+            "_ffmpeg_sha_ok khớp sau khi ghi hash đã xác minh",
+            mod._ffmpeg_sha_ok(paths_f) is True,
+        )
         fexe.write_bytes(b"tampered")
         ok("_ffmpeg_sha_ok phát hiện file bị sửa", mod._ffmpeg_sha_ok(paths_f) is False)
 
@@ -728,7 +731,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.1"
+            and v["data"]["version"] == "3.1.2"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -787,6 +790,14 @@ def main():
         _, lines = br.call("open_path", {"path": ""})
         op = json.loads(lines[0])["data"]
         ok("open_path empty → error", op["ok"] is False)
+        _, lines = br.call("open_path", {"path": r"C:\khong-ton-tai-xyz-12345"})
+        op2 = json.loads(lines[0])["data"]
+        ok("open_path không tồn tại → từ chối", op2["ok"] is False)
+        _, lines = br.call(
+            "vnu_open_url", {"url": "file:///C:/Windows/System32/calc.exe"}
+        )
+        vu = json.loads(lines[0])["data"]
+        ok("vnu_open_url chặn scheme lạ (chỉ http/https)", vu["ok"] is False)
         ms_e, lines = br.call("efi_scan")
         ev = [json.loads(x) for x in lines]
         ok(
@@ -833,7 +844,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.1" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.2" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

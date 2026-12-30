@@ -53,6 +53,7 @@ struct Palette {
     hover_blue: Color,
     hover_neutral: Color,
     warn_bg: Color,
+    scrim: Color,
 }
 
 static LIGHT: Palette = Palette {
@@ -81,6 +82,7 @@ static LIGHT: Palette = Palette {
     hover_blue: Color::from_rgb(0.937, 0.965, 1.0),
     hover_neutral: Color::from_rgb(0.945, 0.961, 0.976),
     warn_bg: Color::from_rgb(1.0, 0.976, 0.925),
+    scrim: Color::from_rgb(0.02, 0.03, 0.06),
 };
 
 static DARK: Palette = Palette {
@@ -109,6 +111,7 @@ static DARK: Palette = Palette {
     hover_blue: Color::from_rgb(0.118, 0.153, 0.216),
     hover_neutral: Color::from_rgb(0.098, 0.125, 0.184),
     warn_bg: Color::from_rgb(0.180, 0.141, 0.078),
+    scrim: Color::from_rgb(0.02, 0.03, 0.06),
 };
 
 fn pal() -> &'static Palette {
@@ -118,7 +121,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.1";
+const APP_VERSION: &str = "3.1.2";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -228,7 +231,7 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// ── Motion system (v3.1.1) ─────────────────────────────────────────────
+// ── Motion system (v3.1.2) ─────────────────────────────────────────────
 // Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
@@ -564,7 +567,7 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
-    // Motion system / v3.1.1
+    // Motion system / v3.1.2
     boot_ready: bool,
     boot_at: Instant,
     reduce_motion: bool,
@@ -749,7 +752,33 @@ impl App {
             }
         });
         if let Ok(text) = serde_json::to_string_pretty(&v) {
-            let _ = std::fs::write(settings_path(), text);
+            let path = settings_path();
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, &text).is_ok() {
+                // Ghi atomic: temp + MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH).
+                use std::os::windows::ffi::OsStrExt;
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+                }
+                let wide = |p: &std::path::Path| -> Vec<u16> {
+                    p.as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect()
+                };
+                let src_w = wide(&tmp);
+                let dst_w = wide(&path);
+                let ok = unsafe {
+                    MoveFileExW(src_w.as_ptr(), dst_w.as_ptr(), 0x1 | 0x8) != 0
+                };
+                if !ok {
+                    let _ = std::fs::write(&path, &text);
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            } else {
+                let _ = std::fs::write(&path, text);
+            }
         }
     }
 
@@ -865,7 +894,6 @@ impl App {
             }
             "save_log" => {
                 let _ = self.update(Message::SaveLog);
-                self.toast(ToastKind::Success, "Nhật ký", "Đã lưu file log vào Toolbox Downloads.");
             }
             "hide" => {
                 let _ = self.update(Message::HideToTray);
@@ -940,7 +968,7 @@ impl App {
         }
     }
 
-    fn save_log_export(&mut self) {
+    fn save_log_export(&mut self) -> bool {
         let dir = app_source_dir().join("Toolbox Downloads");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("toolbox-log-{}.txt", timestamp_compact()));
@@ -950,17 +978,24 @@ impl App {
             content.push('\n');
         }
         match std::fs::write(&path, content) {
-            Ok(_) => self.push_log(format!("✓ Đã lưu log: {}", path.display())),
-            Err(e) => self.push_log(format!("❌ Không lưu được log: {e}")),
+            Ok(_) => {
+                self.push_log(format!("✓ Đã lưu log: {}", path.display()));
+                true
+            }
+            Err(e) => {
+                self.push_log(format!("❌ Không lưu được log: {e}"));
+                false
+            }
         }
     }
 
     fn is_probable_url(value: &str) -> bool {
         let u = value.trim();
-        if u.len() < 8 || u.chars().any(char::is_whitespace) {
+        if u.len() < 10 || u.chars().any(char::is_whitespace) {
             return false;
         }
-        u.starts_with("http://") || u.starts_with("https://") || u.contains('.')
+        let low = u.to_lowercase();
+        (low.starts_with("http://") || low.starts_with("https://")) && u.contains('.')
     }
 
     fn on_url_changed(&mut self, value: String) {
@@ -984,6 +1019,8 @@ impl App {
             self.push_log("⚠ Hãy dán link trước khi phân tích.");
             return;
         }
+        // Xoá hẹn giờ probe tự động để không probe trùng 2 lần (Enter/chip + debounce).
+        self.probe_due = None;
         if self.busy {
             self.probe_due = Some(Instant::now() + Duration::from_millis(250));
             return;
@@ -1100,6 +1137,18 @@ impl App {
             );
             return;
         }
+        const MAX_DROP_BYTES: u64 = 2 * 1024 * 1024;
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > MAX_DROP_BYTES {
+                self.push_log("⚠ File đã thả quá lớn (> 2 MB).");
+                self.toast(
+                    ToastKind::Warn,
+                    "Thả file",
+                    "File quá lớn (tối đa 2 MB danh sách link).",
+                );
+                return;
+            }
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
@@ -1108,7 +1157,11 @@ impl App {
                 return;
             }
         };
-        let urls = extract_urls_from_text(&text);
+        let mut urls = extract_urls_from_text(&text);
+        if urls.len() > 100 {
+            urls.truncate(100);
+            self.push_log("⚠ File có hơn 100 link — chỉ thêm 100 link đầu tiên.");
+        }
         if urls.is_empty() {
             self.push_log("⚠ File đã thả không có link hợp lệ.");
             self.toast(
@@ -1167,6 +1220,54 @@ impl App {
         }
     }
 
+    // Xử lý lỗi tải dùng chung cho done ok=false và khi bridge Python chết giữa lúc tải.
+    fn handle_download_failure(&mut self, err: &str, detail: Option<String>) {
+        let detail = detail.or_else(|| self.current_job_error_detail.take());
+        let classify_src = detail.as_deref().unwrap_or(err);
+        let friendly = friendly_download_error(classify_src);
+        self.push_log(format!("❌ Tải thất bại: {friendly}"));
+        let Some(job) = self.current_job.clone() else {
+            return;
+        };
+        if self.retry_attempt < MAX_DOWNLOAD_RETRIES && is_transient_download_error(classify_src) {
+            self.retry_attempt += 1;
+            let delay_ms = 1500u64 << (self.retry_attempt - 1);
+            let secs = delay_ms as f32 / 1000.0;
+            self.retry_due = Some(Instant::now() + Duration::from_millis(delay_ms));
+            self.retry_job = Some(job);
+            self.detail = format!(
+                "{friendly} · thử lại sau {secs:.1}s ({}/{})",
+                self.retry_attempt, MAX_DOWNLOAD_RETRIES
+            );
+            self.push_log(format!(
+                "↻ Lỗi tạm thời — sẽ tự thử lại sau {secs:.1}s ({}/{}).",
+                self.retry_attempt, MAX_DOWNLOAD_RETRIES
+            ));
+            self.toast(
+                ToastKind::Warn,
+                format!(
+                    "Tải lỗi — sẽ thử lại ({}/{})",
+                    self.retry_attempt, MAX_DOWNLOAD_RETRIES
+                ),
+                friendly,
+            );
+        } else {
+            self.retry_attempt = 0;
+            self.retry_due = None;
+            self.retry_job = None;
+            self.add_history("error", &job, None);
+            self.notify("Toolbox", &format!("Tải lỗi: {}", job.label));
+            self.last_error = Some((friendly.clone(), Some(job.clone())));
+            self.detail = friendly.clone();
+            self.toast_action(
+                ToastKind::Error,
+                "Tải thất bại",
+                friendly,
+                Some(("Thử lại", Message::RetryJob(job))),
+            );
+        }
+    }
+
     fn start_backend(&mut self, cmd: &'static str, args: Value) -> bool {
         if self.busy {
             self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
@@ -1182,9 +1283,11 @@ impl App {
         if tx.send(req).is_err() {
             self.busy = false;
             self.pending = None;
+            APP_BUSY.store(false, Ordering::Relaxed);
             self.push_log("❌ Không gửi được lệnh tới bridge Python.");
             return false;
         }
+        APP_BUSY.store(true, Ordering::Relaxed);
         true
     }
 
@@ -1272,15 +1375,20 @@ impl App {
                                 "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
                             ));
                             self.detail = "Đang cài bản cập nhật...".into();
+                            self.toast(
+                                ToastKind::Success,
+                                "Cập nhật",
+                                format!("Đã tải v{latest} — đang khởi động lại…"),
+                            );
                         } else {
                             self.push_log(format!("✓ Đã là bản mới nhất (v{latest})."));
                             self.detail = "Đã là bản mới nhất.".into();
+                            self.toast(
+                                ToastKind::Success,
+                                "Cập nhật",
+                                format!("Đã là bản mới nhất (v{latest})."),
+                            );
                         }
-                        self.toast(
-                            ToastKind::Success,
-                            "Cập nhật",
-                            format!("Đã là bản mới nhất (v{latest})."),
-                        );
                     } else {
                         let err = v["error"].as_str().unwrap_or("thất bại");
                         self.push_log(format!("❌ Cập nhật thất bại: {err}"));
@@ -1376,83 +1484,32 @@ impl App {
                     }
                 } else {
                     let err = v["error"].as_str().unwrap_or("thất bại");
-                    // yt-dlp thường chỉ trả "mã thoát 1": lấy dòng ERROR gần nhất trong log
-                    // để báo đúng nguyên nhân (DNS/mạng/403/404…).
-                    let detail = if pending == Some("download_start") {
-                        self.current_job_error_detail.take()
-                    } else {
-                        None
-                    };
-                    let classify_src = detail.as_deref().unwrap_or(err);
-                    let friendly = friendly_download_error(classify_src);
-                    let msg = match pending {
-                        Some("download_start") => {
-                            if self.cancelling_download {
-                                "■ Đã hủy tải.".to_string()
-                            } else {
-                                format!("❌ Tải thất bại: {friendly}")
-                            }
+                    if pending == Some("download_start") {
+                        if self.cancelling_download {
+                            self.retry_attempt = 0;
+                            self.retry_due = None;
+                            self.retry_job = None;
+                            self.last_error = None;
+                            self.current_job_error_detail = None;
+                            self.push_log("■ Đã hủy tải.");
+                            self.detail = "Đã hủy tải.".into();
+                            self.toast(ToastKind::Info, "Đã hủy tải", "Đã dừng và dọn file tạm.");
+                        } else {
+                            let detail = self.current_job_error_detail.take();
+                            self.handle_download_failure(err, detail);
                         }
-                        Some("app_download") => format!("❌ Tải ứng dụng lỗi: {err}"),
-                        Some("activate") => format!("❌ Kích hoạt thất bại: {err}"),
-                        Some("office_download") => format!("❌ Tải Office thất bại: {err}"),
-                        Some("vnu_login") => format!("❌ Đăng nhập thất bại: {err}"),
-                        Some("vnu_import_table") => format!("❌ Đọc bảng lớp thất bại: {err}"),
-                        _ => format!("❌ Lỗi: {err}"),
-                    };
-                    self.push_log(msg);
-                    if pending == Some("download_start") && !self.cancelling_download {
-                        if let Some(job) = self.current_job.clone() {
-                            if self.retry_attempt < MAX_DOWNLOAD_RETRIES
-                                && is_transient_download_error(classify_src)
-                            {
-                                self.retry_attempt += 1;
-                                let delay_ms = 1500u64 << (self.retry_attempt - 1);
-                                let secs = delay_ms as f32 / 1000.0;
-                                self.retry_due =
-                                    Some(Instant::now() + Duration::from_millis(delay_ms));
-                                self.retry_job = Some(job);
-                                self.detail = format!(
-                                    "{friendly} · thử lại sau {secs:.1}s ({}/{})",
-                                    self.retry_attempt, MAX_DOWNLOAD_RETRIES
-                                );
-                                self.push_log(format!(
-                                    "↻ Lỗi tạm thời — sẽ tự thử lại sau {secs:.1}s ({}/{}).",
-                                    self.retry_attempt, MAX_DOWNLOAD_RETRIES
-                                ));
-                                self.toast(
-                                    ToastKind::Warn,
-                                    format!(
-                                        "Tải lỗi — sẽ thử lại ({}/{})",
-                                        self.retry_attempt, MAX_DOWNLOAD_RETRIES
-                                    ),
-                                    friendly,
-                                );
-                            } else {
-                                self.retry_attempt = 0;
-                                self.retry_due = None;
-                                self.retry_job = None;
-                                self.add_history("error", &job, None);
-                                self.notify("Toolbox", &format!("Tải lỗi: {}", job.label));
-                                self.last_error = Some((friendly.clone(), Some(job.clone())));
-                                self.detail = friendly.clone();
-                                self.toast_action(
-                                    ToastKind::Error,
-                                    "Tải thất bại",
-                                    friendly,
-                                    Some(("Thử lại", Message::RetryJob(job))),
-                                );
-                            }
-                        }
-                    } else if self.cancelling_download && pending == Some("download_start") {
-                        self.retry_attempt = 0;
-                        self.retry_due = None;
-                        self.retry_job = None;
-                        self.last_error = None;
-                        self.current_job_error_detail = None;
-                        self.detail = "Đã hủy tải.".into();
-                        self.toast(ToastKind::Info, "Đã hủy tải", "Đã dừng và dọn file tạm.");
                     } else {
+                        let msg = match pending {
+                            Some("app_download") => format!("❌ Tải ứng dụng lỗi: {err}"),
+                            Some("activate") => format!("❌ Kích hoạt thất bại: {err}"),
+                            Some("office_download") => format!("❌ Tải Office thất bại: {err}"),
+                            Some("vnu_login") => format!("❌ Đăng nhập thất bại: {err}"),
+                            Some("vnu_import_table") => {
+                                format!("❌ Đọc bảng lớp thất bại: {err}")
+                            }
+                            _ => format!("❌ Lỗi: {err}"),
+                        };
+                        self.push_log(msg);
                         self.detail = "Có lỗi — xem nhật ký.".into();
                         if matches!(
                             pending,
@@ -1805,9 +1862,14 @@ impl App {
                     .as_str()
                     .unwrap_or("lỗi không rõ")
                     .to_string();
-                self.push_log(format!("❌ Bridge Python: {msg}"));
-                self.detail = "Bridge Python gặp lỗi — thử lại.".into();
-                self.toast(ToastKind::Error, "Bridge Python", msg);
+                if self.pending == Some("download_start") {
+                    self.push_log(format!("❌ Bridge Python: {msg}"));
+                    self.handle_download_failure(&msg, None);
+                } else {
+                    self.push_log(format!("❌ Bridge Python: {msg}"));
+                    self.detail = "Bridge Python gặp lỗi — thử lại.".into();
+                    self.toast(ToastKind::Error, "Bridge Python", msg);
+                }
                 worker_done = true;
             } else if line.starts_with('{') {
                 self.handle_json(&line);
@@ -1833,6 +1895,7 @@ impl App {
             let was_cancel =
                 self.cancelling_download && finished == Some("download_start");
             self.busy = false;
+            APP_BUSY.store(false, Ordering::Relaxed);
             self.pending = None;
             self.download_paused = false;
             self.cancelling_download = false;
@@ -1864,9 +1927,16 @@ impl App {
                 Some("restore_point") | Some("delete_restore_point")
             ) && self.tab == 3
             {
-                self.restore_loaded = true;
-                self.start_backend("restore_points", json!({}));
-                chained = true;
+                if self.start_backend("restore_points", json!({})) {
+                    self.restore_loaded = true;
+                    chained = true;
+                }
+            } else if self.tab == 3 && !self.restore_loaded {
+                // Nếu lúc mở tab đang bận (không tải được danh sách) → tự tải lại khi rảnh.
+                if self.start_backend("restore_points", json!({})) {
+                    self.restore_loaded = true;
+                    chained = true;
+                }
             }
             if !chained && self.retry_due.is_none() && !self.download_queue.is_empty() {
                 let job = self.download_queue.pop_front().unwrap();
@@ -1882,12 +1952,27 @@ impl App {
             }
             if finished == Some("app_update") {
                 if let Some(script) = self.pending_update_script.take() {
-                    let _ = Command::new("cmd")
+                    match Command::new("cmd")
                         .args(["/C", "start", "/min", "", &script])
                         .creation_flags(0x0800_0000)
-                        .spawn();
-                    self.save_settings();
-                    std::process::exit(0);
+                        .spawn()
+                    {
+                        Ok(_) => {
+                            self.save_settings();
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            self.push_log(format!(
+                                "❌ Không chạy được script cập nhật: {e}"
+                            ));
+                            self.detail = "Không khởi động lại được để cập nhật.".into();
+                            self.toast(
+                                ToastKind::Error,
+                                "Cập nhật",
+                                format!("Không chạy được script cập nhật: {e}"),
+                            );
+                        }
+                    }
                 }
             }
             if finished == Some("ping") && !self.busy {
@@ -1964,9 +2049,10 @@ impl App {
                     self.start_backend("windows_status", json!({}));
                 }
                 if self.tab == 3 && !self.busy && !self.restore_loaded {
-                    self.restore_loaded = true;
-                    self.detail = "Đang tải điểm khôi phục…".into();
-                    self.start_backend("restore_points", json!({}));
+                    if self.start_backend("restore_points", json!({})) {
+                        self.restore_loaded = true;
+                        self.detail = "Đang tải điểm khôi phục…".into();
+                    }
                 }
             }
             Message::Url(v) => self.on_url_changed(v),
@@ -2001,7 +2087,7 @@ impl App {
             }
             Message::SubLangs(v) => {
                 self.sub_langs = v;
-                self.save_settings();
+                self.save_settings_throttled();
             }
             Message::PasteUrl => {
                 return iced::clipboard::read().map(Message::ClipboardUrl);
@@ -2520,14 +2606,15 @@ impl App {
                 }
             }
             Message::CloseRequested(id) => {
-                if EXIT_REQUESTED.load(Ordering::SeqCst) {
-                    self.save_settings();
-                    return iced::window::close(id);
-                }
                 if self.busy && self.download_paused {
+                    EXIT_REQUESTED.store(false, Ordering::SeqCst);
                     self.push_log("⚠ Đang tạm dừng tải — hãy bấm Tiếp tục trước khi đóng app.");
                 } else if self.busy {
+                    EXIT_REQUESTED.store(false, Ordering::SeqCst);
                     self.push_log("⚠ Đang có tác vụ chạy — đợi xong rồi hãy đóng app.");
+                } else if EXIT_REQUESTED.load(Ordering::SeqCst) {
+                    self.save_settings();
+                    return iced::window::close(id);
                 } else if self.tray_close {
                     self.save_settings();
                     hide_main_window();
@@ -2538,7 +2625,21 @@ impl App {
                     return iced::window::close(id);
                 }
             }
-            Message::SaveLog => self.save_log_export(),
+            Message::SaveLog => {
+                if self.save_log_export() {
+                    self.toast(
+                        ToastKind::Success,
+                        "Nhật ký",
+                        "Đã lưu file log vào Toolbox Downloads.",
+                    );
+                } else {
+                    self.toast(
+                        ToastKind::Error,
+                        "Nhật ký",
+                        "Không lưu được file log — xem nhật ký.",
+                    );
+                }
+            }
             Message::Tick => self.on_tick(),
             Message::MotionTick => {
                 self.toasts
@@ -2893,7 +2994,7 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(|_| container::Style {
-                    background: Some(Color::from_rgba(0.02, 0.03, 0.06, 0.32).into()),
+                    background: Some(with_alpha(pal().scrim, 0.32).into()),
                     ..Default::default()
                 }),
         )
@@ -3213,9 +3314,7 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(move |_| container::Style {
-                    background: Some(
-                        Color::from_rgba(0.02, 0.03, 0.06, 0.55 * t).into(),
-                    ),
+                    background: Some(with_alpha(pal().scrim, 0.55 * t).into()),
                     ..Default::default()
                 }),
         )
@@ -4574,6 +4673,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
 }
 
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
+static APP_BUSY: AtomicBool = AtomicBool::new(false);
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
 static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -4819,19 +4919,23 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
         } else {
             tree
         };
+        let mut ok_count = 0usize;
         for pid in order {
             let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
             if h.is_null() {
                 continue;
             }
-            if pause {
-                NtSuspendProcess(h);
+            let status = if pause {
+                NtSuspendProcess(h)
             } else {
-                NtResumeProcess(h);
+                NtResumeProcess(h)
+            };
+            if status == 0 {
+                ok_count += 1;
             }
             CloseHandle(h);
         }
-        true
+        ok_count > 0
     }
 }
 
@@ -5210,7 +5314,7 @@ fn open_path_native(path: &str) -> bool {
         ) -> *mut std::ffi::c_void;
     }
     let target = path.trim();
-    if target.is_empty() {
+    if target.is_empty() || !std::path::Path::new(target).exists() {
         return false;
     }
     let file: Vec<u16> = std::ffi::OsStr::new(target)
@@ -5305,14 +5409,11 @@ fn is_transient_download_error(raw: &str) -> bool {
 fn extract_urls_from_text(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
-        let t = line.trim();
-        let cands: Vec<&str> = if App::is_probable_url(t) {
-            vec![t]
-        } else {
-            t.split_whitespace().filter(|s| App::is_probable_url(s)).collect()
-        };
-        for c in cands {
-            let c = c.trim_matches(|ch| ch == '"' || ch == '\'' || ch == ',' || ch == ';');
+        for raw in line.split_whitespace() {
+            // Bỏ dấu câu bao quanh link (ngoặc kép, phẩy, chấm phẩy…) trước khi kiểm tra.
+            let c = raw.trim_matches(|ch| {
+                ch == '"' || ch == '\'' || ch == ',' || ch == ';' || ch == '<' || ch == '>'
+            });
             if App::is_probable_url(c) && !out.iter().any(|x| x == c) {
                 out.push(c.to_string());
             }
@@ -5739,9 +5840,14 @@ mod tray {
                     } else if id == 3 {
                         super::open_downloads_folder_native();
                     } else if id == 2 {
-                        super::EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
-                        if let Some(main) = super::find_main_window(false) {
-                            PostMessageW(main, 0x0010, 0, 0);
+                        // Tôn trọng chặn đóng khi đang bận: không thoát giữa lúc tải.
+                        if super::APP_BUSY.load(std::sync::atomic::Ordering::Relaxed) {
+                            notify("Toolbox", "Đang có tác vụ chạy — đợi xong rồi hãy thoát.");
+                        } else {
+                            super::EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+                            if let Some(main) = super::find_main_window(false) {
+                                PostMessageW(main, 0x0010, 0, 0);
+                            }
                         }
                     }
                     0
@@ -5859,11 +5965,10 @@ fn kill_process_tree(pid: u32) -> bool {
 
 fn free_disk_info() -> (String, bool) {
     static CACHE: LazyLock<Mutex<(Instant, String, bool)>> = LazyLock::new(|| {
-        Mutex::new((
-            Instant::now() - Duration::from_secs(10),
-            String::new(),
-            false,
-        ))
+        let past = Instant::now()
+            .checked_sub(Duration::from_secs(10))
+            .unwrap_or_else(Instant::now);
+        Mutex::new((past, String::new(), false))
     });
     if let Ok(g) = CACHE.lock() {
         if g.0.elapsed() < Duration::from_secs(3) && !g.1.is_empty() {
@@ -6920,6 +7025,10 @@ mod tests {
         assert_eq!(short_url("https://example.com/abc", 12), "https://exa…");
         assert_eq!(short_url("https://example.com/abc", 40), "https://example.com/abc");
         assert_eq!(short_url("ngắn", 12), "ngắn");
+        // Chỉ nhận link http/https thật; "ghichu.txt" không bị coi là URL.
+        assert!(!App::is_probable_url("ghichu.txt"));
+        assert!(!App::is_probable_url("youtube.com/watch?v=x"));
+        assert!(App::is_probable_url("https://youtube.com/watch?v=x"));
     }
 
     #[test]

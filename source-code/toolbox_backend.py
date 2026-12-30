@@ -21,7 +21,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.1"
+APP_VERSION = "3.1.2"
 
 
 class DummyStream(io.StringIO):
@@ -613,7 +613,7 @@ def ensure_deno(paths, log=None, fetch=None, version=None, extract=None, verify=
     if version(paths):
         return "current"
     fetch = fetch or _fetch_to_file
-    verify = verify or verify_deno_zip  # digest trống -> hàm trả True (HTTPS)
+    verify = verify or verify_deno_zip  # thiếu digest → fail-closed (False)
     try:
         tmp_zip = paths["deno"] + ".zip"
         fetch(_DENO_ZIP_URL, None, tmp_zip, None)
@@ -763,9 +763,9 @@ def _install_ytdlp(paths, fetch=None, force=False, verify=None):
 
 
 def ensure_ytdlp(paths, log=None, run=None, fetch=None):
-    """Thiếu/HỎNG thì tải, chạy được rồi thì cập nhật (`yt-dlp -U`).
+    """Thiếu/HỎNG thì tải + verify SHA-256 theo GitHub digest; đã chạy được thì giữ nguyên.
 
-    Trả: 'installed' | 'repaired' | 'current' | 'updated' | 'failed' | 'error'.
+    Trả: 'installed' | 'repaired' | 'current' | 'failed' | 'error'.
     Không bao giờ ném ra ngoài — mất mạng chỉ là 'error'/'failed'.
     """
 
@@ -866,14 +866,38 @@ def download_apps(
     for app in apps:
         name = app["name"]
         dest = os.path.join(dest_dir, app["file"])
-        # File đã tải đủ từ trước → dùng lại, không tốn API/kiểm tra link
+        sidecar = dest + ".sha256"
+        # File đã tải đủ từ trước → dùng lại CHỈ khi khớp SHA-256 đã ghi lúc tải;
+        # thiếu/sai sidecar (file lạ hoặc bị sửa) → xoá và tải lại từ nguồn chính thức.
         if os.path.exists(dest) and os.path.getsize(dest) > 0:
-            log("✓ %s — đã có %s, dùng lại" % (name, app["file"]), "ok")
-            res["ok"].append(app["key"])
-            res["paths"][app["key"]] = dest
-            done += 1
-            prog(done / total_apps * 100.0, name)
-            continue
+            want = ""
+            if os.path.isfile(sidecar):
+                try:
+                    with open(sidecar, "r", encoding="utf-8") as f:
+                        want = f.read().strip().lower()
+                except Exception:
+                    want = ""
+            if want and _sha256_file(dest).lower() == want:
+                log(
+                    "✓ %s — đã có %s, SHA-256 khớp, dùng lại" % (name, app["file"]),
+                    "ok",
+                )
+                res["ok"].append(app["key"])
+                res["paths"][app["key"]] = dest
+                done += 1
+                prog(done / total_apps * 100.0, name)
+                continue
+            log(
+                "⚠ %s — file cũ thiếu/sai SHA-256, tải lại từ nguồn chính thức…"
+                % app["file"],
+                "warn",
+            )
+            for stale in (dest, sidecar):
+                try:
+                    if os.path.exists(stale):
+                        os.remove(stale)
+                except OSError:
+                    pass
         try:
             url = resolve(app)
         except AppSourceError as e:
@@ -901,6 +925,11 @@ def download_apps(
             res["failed"].append((app["key"], str(e)))
             continue
         log("✓ %s — tải xong (%s)" % (name, app["file"]), "ok")
+        try:
+            with open(sidecar, "w", encoding="utf-8") as f:
+                f.write(_sha256_file(dest).lower())
+        except Exception:
+            pass
         res["ok"].append(app["key"])
         res["paths"][app["key"]] = dest
         done += 1
@@ -1260,24 +1289,15 @@ def _ps_op(script, timeout=120):
 
 
 def run_cmd(argv, timeout=60):
-    """Chạy lệnh ẩn cửa sổ, trả (returncode, output gộp stdout+stderr)."""
-    try:
-        # Console Windows ghi ra pipe theo ANSI/OEM (không phải utf-8) — decode
-        # theo locale để ký tự không ASCII không bị mojibake/'?'
-        r = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            encoding=locale.getpreferredencoding(False),
-            errors="replace",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-        )
-        return r.returncode, ((r.stdout or "") + (r.stderr or "")).strip()
-    except subprocess.TimeoutExpired:
-        return 1, "Timeout %ss" % timeout
-    except Exception as e:
-        return 1, str(e)
+    """Chạy lệnh ẩn cửa sổ, trả (returncode, output gộp stdout+stderr).
+
+    Dùng chung _run_cmd để không lặp logic decode theo locale Windows.
+    """
+    rc, out, err = _run_cmd(argv, timeout)
+    combined = ((out or "") + (err or "")).strip()
+    if rc == -1:
+        return 1, combined or "Timeout %ss" % timeout
+    return rc, combined
 
 
 # ── Script PowerShell tham khảo từ ChrisTitusTech/winutil ──
@@ -2622,14 +2642,8 @@ def _ffmpeg_sha_ok(paths):
         except Exception:
             want = ""
         return bool(want) and actual == want
-    # Bản cũ chưa có file hash: ghi nhận hash hiện tại (migration).
-    try:
-        os.makedirs(paths["ffmpeg_dir"], exist_ok=True)
-        with open(sha_file, "w", encoding="utf-8") as f:
-            f.write(actual)
-    except Exception:
-        pass
-    return True
+    # Thiếu file hash (bản cũ/chưa xác minh) → fail-closed để tải lại bản có digest.
+    return False
 
 
 def _ffmpeg_write_sha(paths):
@@ -2747,9 +2761,8 @@ def download_ffmpeg_auto_redirect(app, paths):
                 "  ✓ Đã xác minh SHA-256 FFmpeg zip theo GitHub digest.\n", "ok"
             )
         else:
-            app._log_to_dl_console(
-                "  ⚠ GitHub không trả digest zip — sẽ ghi SHA-256 file exe sau giải nén.\n",
-                "warn",
+            raise RuntimeError(
+                "GitHub không trả SHA-256 cho gói FFmpeg — từ chối giải nén file chưa xác minh."
             )
         app._log_to_dl_console("  ✓ Tải xong! Đang giải nén...\n", "ok")
         os.makedirs(os.path.join(paths["ffmpeg_dir"], "bin"), exist_ok=True)
@@ -2862,20 +2875,6 @@ def _apply_tiktok_cookie_redirect(app, cmd):
         )
 
 
-DNS_SERVERS = {
-    "Google": ("8.8.8.8", "8.8.4.4"),
-    "Cloudflare": ("1.1.1.1", "1.0.0.1"),
-    "OpenDNS": ("208.67.222.222", "208.67.220.220"),
-    "Quad9": ("9.9.9.9", "149.112.112.112"),
-}
-PING_TARGETS = [
-    ("Google DNS", "8.8.8.8"),
-    ("Cloudflare DNS", "1.1.1.1"),
-    ("Google Home", "google.com"),
-    ("Facebook Server", "facebook.com"),
-]
-
-
 def _run_cmd(args, timeout=25):
     try:
         r = subprocess.run(
@@ -2928,7 +2927,7 @@ def vnu_parse_schedule_text(text):
     if not marks:
         return []
     out = []
-    for i, (pos, endpos, day) in enumerate(marks):
+    for i, (_pos, endpos, day) in enumerate(marks):
         end = marks[i + 1][0] if i + 1 < len(marks) else len(s)
         seg = s[endpos:end]
         if "(" in seg:
@@ -3318,7 +3317,7 @@ def _vnu_ws_parse(buf):
     off += length
     if not fin:
         # khung tiếp diễn -> gộp vào payload cuối
-        more_op, more, used = _vnu_ws_parse(buf[off:])
+        _more_op, more, used = _vnu_ws_parse(buf[off:])
         return opcode, data + more, off + used
     return opcode, data, off
 
@@ -4212,13 +4211,6 @@ def _bridge_emit(obj):
     sys.stdout.flush()
 
 
-def _bridge_is_admin():
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
-
-
 def _bridge_no_window():
     return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -4976,15 +4968,14 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
             with open(dest, "wb") as f:
                 f.write(data)
     exe = os.path.join(pkg_dir, "Toolbox.exe")
-    if not os.path.isfile(exe) and not os.path.isdir(
-        os.path.join(pkg_dir, "source-code")
-    ):
-        raise RuntimeError("Gói cập nhật không chứa Toolbox.exe hoặc source-code.")
-    if os.path.isfile(exe):
-        _check_pe_exe(exe)
-        ok, info = verify_update_signature(exe)
-        if not ok:
-            raise RuntimeError(str(info))
+    if not os.path.isfile(exe):
+        raise RuntimeError(
+            "Gói cập nhật phải chứa Toolbox.exe đã ký (không chấp nhận gói chỉ có source-code)."
+        )
+    _check_pe_exe(exe)
+    ok, info = verify_update_signature(exe)
+    if not ok:
+        raise RuntimeError(str(info))
     return pkg_dir, got
 
 
@@ -4997,15 +4988,20 @@ def stage_update(manifest, pid=None):
     os.makedirs(upd_dir, exist_ok=True)
     script = os.path.join(upd_dir, "apply_update.cmd")
     wait_block = ""
-    if pid:
-        wait_block = (
-            ":wait\r\n"
-            'tasklist /FI "PID eq %s" 2>nul | find "%s" >nul\r\n'
-            "if not errorlevel 1 (\r\n"
-            "  ping -n 1 127.0.0.1 >nul\r\n"
-            "  goto wait\r\n"
-            ")\r\n" % (pid, pid)
-        )
+    if pid is not None:
+        try:
+            pid_num = int(pid)
+        except (TypeError, ValueError):
+            raise RuntimeError("PID tiến trình cũ không hợp lệ.")
+        if pid_num > 0:
+            wait_block = (
+                ":wait\r\n"
+                'tasklist /FI "PID eq %d" 2>nul | find "%d" >nul\r\n'
+                "if not errorlevel 1 (\r\n"
+                "  ping -n 1 127.0.0.1 >nul\r\n"
+                "  goto wait\r\n"
+                ")\r\n" % (pid_num, pid_num)
+            )
     pkg_url = str(manifest.get("package_url") or "").strip()
     pkg_sha = str(manifest.get("package_sha256") or "").strip().lower()
     if pkg_url and pkg_sha:
@@ -5013,7 +5009,7 @@ def stage_update(manifest, pid=None):
         new_exe = os.path.join(pkg_dir, "Toolbox.exe")
         has_exe = os.path.isfile(new_exe)
         pkg_src = os.path.join(pkg_dir, "source-code")
-        lines = ["@echo off", "setlocal", "ping -n 2 127.0.0.1 >nul"]
+        lines = ["@echo off", "chcp 65001 >nul", "setlocal", "ping -n 2 127.0.0.1 >nul"]
         if wait_block:
             lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
         if has_exe:
@@ -5039,7 +5035,8 @@ def stage_update(manifest, pid=None):
             )
         lines += ['  start "" "%s"' % target, ")", 'del "%~f0"']
         body = "\r\n".join(lines) + "\r\n"
-        with open(script, "w", encoding="ascii", errors="replace", newline="") as f:
+        # UTF-8 + chcp 65001 để đường dẫn có dấu tiếng Việt không bị thay '?'.
+        with open(script, "w", encoding="utf-8", newline="") as f:
             f.write(body)
         return {
             "ok": True,
@@ -5077,6 +5074,7 @@ def stage_update(manifest, pid=None):
         raise
     body = (
         "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
         "setlocal\r\n"
         "ping -n 2 127.0.0.1 >nul\r\n"
         + wait_block
@@ -5097,7 +5095,7 @@ def stage_update(manifest, pid=None):
         + ")\r\n"
         + 'del "%~f0"\r\n'
     )
-    with open(script, "w", encoding="ascii", errors="replace", newline="") as f:
+    with open(script, "w", encoding="utf-8", newline="") as f:
         f.write(body)
     return {
         "ok": True,
@@ -5218,7 +5216,7 @@ def bridge_handle(req):
     cmd = req.get("cmd")
     a = req.get("args") or {}
     if cmd == "ping":
-        return {"ok": True, "version": APP_VERSION, "admin": _bridge_is_admin()}
+        return {"ok": True, "version": APP_VERSION, "admin": bool(_is_admin())}
     if cmd == "apps":
         return {
             "apps": [
@@ -5391,8 +5389,14 @@ def bridge_handle(req):
                 pass
         elif target in ("apps", "apps_dir"):
             target = apps_download_dir()
+            try:
+                os.makedirs(target, exist_ok=True)
+            except Exception:
+                pass
         if not target:
             return {"ok": False, "error": "Thiếu đường dẫn"}
+        if not os.path.exists(target):
+            return {"ok": False, "error": "Đường dẫn không tồn tại"}
         try:
             os.startfile(target)
             return {"ok": True, "path": target}
@@ -5416,6 +5420,13 @@ def bridge_handle(req):
             return {"error": str(exc)}
     if cmd == "vnu_open_url":
         url = str(a.get("url") or "https://dangkyhoc.vnu.edu.vn/dang-nhap").strip()
+        try:
+            parsed = urllib.parse.urlparse(url)
+            valid = parsed.scheme in ("http", "https") and bool(parsed.netloc)
+        except Exception:
+            valid = False
+        if not valid:
+            return {"ok": False, "error": "Chỉ mở được URL http/https hợp lệ."}
         try:
             os.startfile(url)
             return {"ok": True, "url": url}

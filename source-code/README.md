@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.1** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.2** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.1)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.2)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -19,7 +19,7 @@ Toolbox/
         ├── src/main.rs      ← toàn bộ UI + bridge client
         ├── assets/          ← logo (PNG/ICO)
         ├── tests/           ← test backend/bridge/integration
-        └── docs/            ← thiết kế (DESIGN.md) + parity plan
+        └── docs/            ← design contract (DESIGN.md)
 ```
 
 ## Chạy
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.1-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.2-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -64,7 +64,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.1)
+## Tính năng vận hành (v3.1.2)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -82,7 +82,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.1):**
+- **Giao diện & chuyển động (v3.1.2):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -100,7 +100,14 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     với ghi chú 23 mục 2 cột gọn, không lồng card.
   - **Hiệu năng nghỉ:** subscription chỉ chạy khi cần (tick tải/đang tải, tray khi bật,
     toast/skeleton khi đang hiện), stack overlay luôn đủ slot cố định để không reset focus.
-  - **Tải file & phản hồi thông minh (v3.1.1):** chip **CLIPBOARD** gợi ý link (không tự ghi đè
+  - **Audit v3.1.2:** sửa toast cập nhật đúng khi có bản mới; script cập nhật UTF-8 (`chcp 65001`),
+    validate PID, bắt buộc gói có Toolbox.exe đã ký; tray Thoát tôn trọng chặn khi đang bận;
+    restore points tự tải lại khi rảnh; lỗi bridge giữa lúc tải đi cùng luồng retry/lịch sử;
+    FFmpeg/app dùng lại phải khớp SHA-256 (fail-closed, bỏ TOFU); chặn mở đường dẫn/URL không
+    hợp lệ; probe không gọi trùng; toast save_log đúng kết quả; giới hạn file kéo-thả 2 MB /
+    100 link; suspend báo đúng; free_disk không panic; settings ghi atomic + throttle; dọn code
+    thừa backend & cập nhật DESIGN.md.
+  - **Tải file & phản hồi thông minh (v3.1.2):** chip **CLIPBOARD** gợi ý link (không tự ghi đè
     ô URL); kéo-thả file `.txt/.list/.urls` chứa danh sách link vào cửa sổ; tự thử lại tối đa 2
     lần (1.5s → 3s) khi lỗi tạm thời (mạng/5xx/429/timeout), dừng ngay với lỗi vĩnh viễn
     (403/404/unsupported/hết dung lượng); lỗi viết thân thiện kèm gợi ý xử lý.

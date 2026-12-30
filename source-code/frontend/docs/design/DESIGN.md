@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.0.0)
+# Toolbox Rust UI — Design contract (v3.1.2)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -55,7 +55,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
   mặc định**, nút “Ghi chú & thuật ngữ (5 mục)” ngay dưới card nguồn tải.
 - **Overlay (stack 4 slot cố định `[base, settings, toast, palette]`):**
   - **Cài đặt:** drawer phải 380px, backdrop mờ 32%, đóng bằng nút / `Esc` / click nền.
-  - **Toast:** stack góc dưới-phải, trượt vào 220ms, tự ẩn 4.2s, tối đa 4, nút ✕.
+  - **Toast:** stack góc dưới-phải, trượt vào 220ms, tự ẩn 5.2s (có nút hành động), tối đa 4, nút ✕.
   - **Bảng lệnh `Ctrl+K`:** overlay giữa 560px, mở bằng spring, tự focus input, lọc không dấu tiếng
     Việt, `↑/↓` chọn, `Enter` chạy, `Esc` đóng; slot cố định để không mất focus khi toast ẩn/hiện.
   - **Skeleton:** shimmer khi backend chưa ping xong (`boot_ready = false`), tự tắt khi xong.
@@ -91,7 +91,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.1)
+## Tải file & phản hồi (v3.1.2)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút Dùng / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).
