@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.2";
+const APP_VERSION: &str = "3.2.3";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -2842,23 +2842,7 @@ impl App {
                 if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
-                    let ids: Vec<&str> = TWEAKS.iter().map(|t| t.0).collect();
-                    if self.start_backend(
-                        "run_tweaks",
-                        json!({"ids": ids, "restore_point": self.restore_point}),
-                    ) {
-                        self.progress = 0.0;
-                        self.detail = "Đang tối ưu an toàn…".into();
-                        self.push_log(format!(
-                            "▶ Tối ưu an toàn: {} tweak{}…",
-                            ids.len(),
-                            if self.restore_point {
-                                " (có tạo Restore Point trước)"
-                            } else {
-                                ""
-                            }
-                        ));
-                    }
+                    self.confirm_action = Some("apply_tweaks");
                 }
             }
             Message::UndoTweaks => {
@@ -2922,17 +2906,26 @@ impl App {
                 }
             }
             Message::TweakAction(aid) => {
-                let label = match aid {
-                    "disk_cleanup" => "Dọn Disk Cleanup + WinSxS",
-                    "temp_cleanup" => "Xoá file tạm",
-                    "ntp_pool" => "Sửa NTP pool.ntp.org",
-                    "msconfig" => "Mở msconfig",
-                    other => other,
-                };
-                if self.start_backend("tweak_action", json!({"id": aid})) {
-                    self.progress = 0.0;
-                    self.detail = format!("Đang chạy: {label}…");
-                    self.push_log(format!("▶ {label}…"));
+                if matches!(aid, "disk_cleanup" | "temp_cleanup" | "ntp_pool") {
+                    if self.busy {
+                        self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                    } else {
+                        self.confirm_action = Some(match aid {
+                            "disk_cleanup" => "act_disk_cleanup",
+                            "temp_cleanup" => "act_temp_cleanup",
+                            _ => "act_ntp_pool",
+                        });
+                    }
+                } else {
+                    let label = match aid {
+                        "msconfig" => "Mở msconfig",
+                        other => other,
+                    };
+                    if self.start_backend("tweak_action", json!({"id": aid})) {
+                        self.progress = 0.0;
+                        self.detail = format!("Đang chạy: {label}…");
+                        self.push_log(format!("▶ {label}…"));
+                    }
                 }
             }
             Message::EfiHide => {
@@ -2965,6 +2958,37 @@ impl App {
                         "activate_win" => self.start_activate("win"),
                         "activate_office" => self.start_activate("office"),
                         "activate_both" => self.start_activate("both"),
+                        "apply_tweaks" => {
+                            let ids: Vec<&str> = TWEAKS.iter().map(|t| t.0).collect();
+                            if self.start_backend(
+                                "run_tweaks",
+                                json!({"ids": ids, "restore_point": self.restore_point}),
+                            ) {
+                                self.progress = 0.0;
+                                self.detail = "Đang tối ưu an toàn…".into();
+                                self.push_log(format!(
+                                    "▶ Tối ưu an toàn: {} tweak{}…",
+                                    ids.len(),
+                                    if self.restore_point {
+                                        " (có tạo Restore Point trước)"
+                                    } else {
+                                        ""
+                                    }
+                                ));
+                            }
+                        }
+                        "act_disk_cleanup" | "act_temp_cleanup" | "act_ntp_pool" => {
+                            let aid = match kind {
+                                "act_disk_cleanup" => "disk_cleanup",
+                                "act_temp_cleanup" => "temp_cleanup",
+                                _ => "ntp_pool",
+                            };
+                            if self.start_backend("tweak_action", json!({"id": aid})) {
+                                self.progress = 0.0;
+                                self.detail = "Đang chạy công cụ…".into();
+                                self.push_log(format!("▶ Chạy công cụ: {aid}…"));
+                            }
+                        }
                         "wu_clean" => {
                             if self.start_backend("wu_clean", json!({})) {
                                 self.progress = 0.0;
@@ -3281,6 +3305,14 @@ impl App {
             self.tab_body(self.tab)
         };
         let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
+        if let Some(kind) = self.confirm_action {
+            if matches!(
+                kind,
+                "activate_win" | "activate_office" | "activate_both"
+            ) {
+                cols.push(confirm_banner(kind, self.confirm_seq));
+            }
+        }
         if let Some(banner) = self.update_banner() {
             cols.push(banner);
         }
@@ -5958,6 +5990,13 @@ fn is_transient_download_error(raw: &str) -> bool {
 
 /// Đọc file text: nhận UTF-8 (có/không BOM) và UTF-16 LE/BE có BOM (Notepad "Unicode").
 fn decode_text_file(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        return bytes[4..]
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .filter_map(char::from_u32)
+            .collect::<String>();
+    }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -6764,8 +6803,9 @@ fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
         }
     }
     if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent();
-        while let Some(d) = dir {
+        // Chỉ nhận layout portable ngay cạnh exe (exe_dir / exe_dir\source-code),
+        // không quét mò mọi thư mục cha.
+        if let Some(d) = exe.parent() {
             for cand in [
                 d.join(BACKEND_FILE),
                 d.join("source-code").join(BACKEND_FILE),
@@ -6774,7 +6814,6 @@ fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
                     return Some(cand);
                 }
             }
-            dir = d.parent();
         }
     }
     None
@@ -6793,15 +6832,28 @@ fn not_reparse(md: &std::fs::Metadata) -> bool {
     }
 }
 
+fn path_not_reparse(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .map(|md| not_reparse(&md))
+        .unwrap_or(false)
+}
+
 fn standalone_ready(dir: &std::path::Path) -> bool {
+    for p in [
+        dir.to_path_buf(),
+        dir.join("runtime"),
+        dir.join("runtime").join("python"),
+    ] {
+        if !path_not_reparse(&p) {
+            return false;
+        }
+    }
     let backend = dir.join(BACKEND_FILE);
     let py = dir.join("runtime").join("python").join("python.exe");
     let ver = dir.join("bundle_version.txt");
-    for p in [dir, &backend, &py, &ver] {
-        let Ok(md) = std::fs::symlink_metadata(p) else {
-            return false;
-        };
-        if !not_reparse(&md) {
+    let manifest_path = dir.join("bundle_manifest.sha256");
+    for p in [&backend, &py, &ver, &manifest_path] {
+        if !path_not_reparse(p) {
             return false;
         }
     }
@@ -6811,13 +6863,159 @@ fn standalone_ready(dir: &std::path::Path) -> bool {
     if !ver_ok {
         return false;
     }
-    let backend_ok = std::fs::read(&backend)
-        .map(|b| sha256_hex(&b) == env!("TOOLBOX_BUNDLE_BACKEND_SHA256"))
-        .unwrap_or(false);
-    let py_ok = std::fs::read(&py)
-        .map(|b| sha256_hex(&b) == env!("TOOLBOX_BUNDLE_PYTHON_SHA256"))
-        .unwrap_or(false);
-    backend_ok && py_ok
+    let Ok(manifest_bytes) = std::fs::read(&manifest_path) else {
+        return false;
+    };
+    if sha256_hex(&manifest_bytes) != env!("TOOLBOX_BUNDLE_MANIFEST_SHA256") {
+        return false;
+    }
+    let Ok(manifest_text) = String::from_utf8(manifest_bytes) else {
+        return false;
+    };
+    let mut seen_backend = false;
+    let mut seen_py = false;
+    let mut count = 0usize;
+    for line in manifest_text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(hex) = parts.next() else { return false };
+        let Some(rel) = parts.next() else { return false };
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        if rel.is_empty()
+            || rel.starts_with('/')
+            || rel.contains('\\')
+            || rel.contains(':')
+            || rel.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return false;
+        }
+        let mut cur = dir.to_path_buf();
+        for comp in rel.split('/') {
+            cur = cur.join(comp);
+            if !path_not_reparse(&cur) {
+                return false;
+            }
+        }
+        let Ok(bytes) = std::fs::read(&cur) else {
+            return false;
+        };
+        if sha256_hex(&bytes) != hex.to_ascii_lowercase() {
+            return false;
+        }
+        if rel == BACKEND_FILE {
+            seen_backend = true;
+        } else if rel == "runtime/python/python.exe" {
+            seen_py = true;
+        }
+        count += 1;
+    }
+    count > 0 && seen_backend && seen_py
+}
+
+/// Thay các entry bundle quản lý (backend, runtime, manifest, version) từ staging
+/// vào thư mục cài mà GIỮ NGUYÊN settings/logs/queue/history/Downloads/important_library.
+fn install_staging(staging: &std::path::Path, dir: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let pid = std::process::id();
+    let old_runtime = dir.join(format!("runtime.old-{pid}"));
+    let old_backend = dir.join(format!("toolbox_backend.py.old-{pid}"));
+    let old_manifest = dir.join(format!("bundle_manifest.sha256.old-{pid}"));
+    let old_ver = dir.join(format!("bundle_version.txt.old-{pid}"));
+    let _ = std::fs::remove_dir_all(&old_runtime);
+    let _ = std::fs::remove_file(&old_backend);
+    let _ = std::fs::remove_file(&old_manifest);
+    let _ = std::fs::remove_file(&old_ver);
+
+    let runtime_dst = dir.join("runtime");
+    let moved_runtime = if runtime_dst.exists() {
+        std::fs::rename(&runtime_dst, &old_runtime).is_ok()
+    } else {
+        false
+    };
+    if runtime_dst.exists() || std::fs::rename(staging.join("runtime"), &runtime_dst).is_err() {
+        if moved_runtime {
+            let _ = std::fs::rename(&old_runtime, &runtime_dst);
+        }
+        return false;
+    }
+
+    let backend_dst = dir.join(BACKEND_FILE);
+    let moved_backend = if backend_dst.exists() {
+        std::fs::rename(&backend_dst, &old_backend).is_ok()
+    } else {
+        false
+    };
+    if backend_dst.exists() || std::fs::rename(staging.join(BACKEND_FILE), &backend_dst).is_err() {
+        let _ = std::fs::remove_file(&backend_dst);
+        if moved_backend {
+            let _ = std::fs::rename(&old_backend, &backend_dst);
+        }
+        // rollback runtime
+        let _ = std::fs::remove_dir_all(&runtime_dst);
+        if moved_runtime {
+            let _ = std::fs::rename(&old_runtime, &runtime_dst);
+        }
+        return false;
+    }
+
+    let manifest_dst = dir.join("bundle_manifest.sha256");
+    let moved_manifest = if manifest_dst.exists() {
+        std::fs::rename(&manifest_dst, &old_manifest).is_ok()
+    } else {
+        false
+    };
+    if manifest_dst.exists()
+        || std::fs::rename(staging.join("bundle_manifest.sha256"), &manifest_dst).is_err()
+    {
+        let _ = std::fs::remove_file(&manifest_dst);
+        if moved_manifest {
+            let _ = std::fs::rename(&old_manifest, &manifest_dst);
+        }
+        let _ = std::fs::remove_file(&backend_dst);
+        if moved_backend {
+            let _ = std::fs::rename(&old_backend, &backend_dst);
+        }
+        let _ = std::fs::remove_dir_all(&runtime_dst);
+        if moved_runtime {
+            let _ = std::fs::rename(&old_runtime, &runtime_dst);
+        }
+        return false;
+    }
+
+    let ver_dst = dir.join("bundle_version.txt");
+    let moved_ver = if ver_dst.exists() {
+        std::fs::rename(&ver_dst, &old_ver).is_ok()
+    } else {
+        false
+    };
+    if ver_dst.exists() || std::fs::rename(staging.join("bundle_version.txt"), &ver_dst).is_err() {
+        let _ = std::fs::remove_file(&ver_dst);
+        if moved_ver {
+            let _ = std::fs::rename(&old_ver, &ver_dst);
+        }
+        let _ = std::fs::remove_file(&manifest_dst);
+        if moved_manifest {
+            let _ = std::fs::rename(&old_manifest, &manifest_dst);
+        }
+        let _ = std::fs::remove_file(&backend_dst);
+        if moved_backend {
+            let _ = std::fs::rename(&old_backend, &backend_dst);
+        }
+        let _ = std::fs::remove_dir_all(&runtime_dst);
+        if moved_runtime {
+            let _ = std::fs::rename(&old_runtime, &runtime_dst);
+        }
+        return false;
+    }
+    let _ = std::fs::remove_dir_all(&old_runtime);
+    let _ = std::fs::remove_file(&old_backend);
+    let _ = std::fs::remove_file(&old_manifest);
+    let _ = std::fs::remove_file(&old_ver);
+    let _ = std::fs::remove_dir_all(staging);
+    true
 }
 
 /// Exe đơn lẻ: lần đầu (hoặc sau auto-update) giải nén backend + runtime Python
@@ -6850,9 +7048,11 @@ fn ensure_standalone_backend() {
     let sys_tar = std::env::var_os("SystemRoot")
         .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
         .filter(|p| p.is_file());
-    let tar = sys_tar
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "tar".to_string());
+    // Fail-closed: chỉ dùng tar.exe của Windows, không fallback tên trần theo PATH.
+    let Some(tar) = sys_tar else {
+        let _ = std::fs::remove_dir_all(&staging);
+        return;
+    };
     // current_dir + đối số ASCII tương đối: tránh lỗi ANSI khi đường dẫn có dấu/Unicode.
     let ok = Command::new(&tar)
         .args(["-xf", zip_name])
@@ -6869,8 +7069,7 @@ fn ensure_standalone_backend() {
         let _ = std::fs::remove_dir_all(&staging);
         return;
     }
-    let _ = std::fs::remove_dir_all(&dir);
-    if std::fs::rename(&staging, &dir).is_err() {
+    if !install_staging(&staging, &dir) {
         let _ = std::fs::remove_dir_all(&staging);
     }
 }
@@ -7092,7 +7291,19 @@ fn confirm_banner(kind: &'static str, seq: Option<u32>) -> Element<'static, Mess
             "Xoá điểm khôi phục {tag}? Không thể hoàn tác (chỉ xoá điểm khôi phục này, không đụng dữ liệu cá nhân)."
         ),
         "activate_win" | "activate_office" | "activate_both" => {
-            "Tải và chạy script Microsoft Activation Scripts (MAS) từ https://get.activated.win bằng PowerShell? Cần mạng; script chạy với quyền của Toolbox và có thể cần Admin.".to_string()
+            "Tải và chạy script Microsoft Activation Scripts (MAS) từ https://get.activated.win bằng PowerShell (đã xác minh SHA-256)? Cần mạng; script chạy với quyền của Toolbox và có thể cần Admin.".to_string()
+        }
+        "apply_tweaks" => {
+            "Áp dụng 23 tweak tối ưu an toàn (registry/hệ thống)? Nên bật Restore Point trước.".to_string()
+        }
+        "act_disk_cleanup" => {
+            "Chạy DISM StartComponentCleanup /ResetBase (WinSxS) + Disk Cleanup? Có thể mất bản cập nhật Windows cũ để rollback — thao tác lâu.".to_string()
+        }
+        "act_temp_cleanup" => {
+            "Xoá file tạm trong %TEMP%, %TMP% và C:\\Windows\\Temp?".to_string()
+        }
+        "act_ntp_pool" => {
+            "Đổi đồng hồ hệ thống sang NTP pool.ntp.org (cần quyền Admin)?".to_string()
         }
         _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.".to_string(),
     };
@@ -7920,6 +8131,22 @@ mod tests {
     #[test]
     fn sidebar_widths_are_sane() {
         assert!(SIDEBAR_W_COLLAPSED < SIDEBAR_W);
+    }
+
+    #[test]
+    fn decode_text_file_handles_bom_encodings() {
+        assert_eq!(decode_text_file(b"hello"), "hello");
+        assert_eq!(decode_text_file(&[0xEF, 0xBB, 0xBF, b'a']), "a");
+        let mut u16le = vec![0xFF, 0xFE];
+        for u in "https://a.com/x".encode_utf16() {
+            u16le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_text_file(&u16le), "https://a.com/x");
+        let mut u32le = vec![0xFF, 0xFE, 0x00, 0x00];
+        for ch in "ok".chars() {
+            u32le.extend_from_slice(&(ch as u32).to_le_bytes());
+        }
+        assert_eq!(decode_text_file(&u32le), "ok");
     }
 
     #[test]

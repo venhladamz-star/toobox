@@ -1,23 +1,25 @@
-# Toolbox v3.2.2
+# Toolbox v3.2.3
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.2.2`:
+Vào mục **Releases** → bản mới nhất `v3.2.3`:
 
 - `Toolbox.exe` — **chỉ cần 1 file này là chạy được**. Exe đã nhúng sẵn backend Python + runtime Python; lần đầu chạy tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code` (các tool nặng ffmpeg/deno/yt-dlp/aria2c tự tải khi cần). Tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode.
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source (checksums.sha256 được ký RSA-SHA256 + signer.cer).
-- `Toolbox-v3.2.2-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c).
+- `Toolbox-v3.2.3-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c).
 
-## Có gì ở v3.2.2 (audit vòng 12)
+## Có gì ở v3.2.3 (audit vòng 13 — 4 subagent)
 
-- **Updater bảo mật:** khoá override `update_url.txt`/`update_signer.txt`/env — bản release luôn dùng URL GitHub Releases + thumbprint ghim (`TOOLBOX_ALLOW_UPDATE_OVERRIDE=1` chỉ dành cho test/dev).
-- **Kích hoạt:** thêm bước xác nhận rõ ràng trước khi tải & chạy script MAS PowerShell từ `https://get.activated.win` (cảnh báo cần mạng/quyền).
-- **Updater verify_start:** kiểm đúng đường dẫn exe đích (`Get-Process ... $_.Path -eq <target>`) thay vì chỉ tên ảnh `Toolbox.exe` — không báo thành công giả khi instance cũ/đổi tên exe.
-- **Kế thừa v3.2.1:** exe đơn lẻ tar Unicode + staging verify SHA-256/reparse point, resolver Python/script thống nhất, rollback `/E` giữ `source-code.bak`, backup loại trừ dữ liệu người dùng/tools, đọc file thả UTF-16, VNU `sai mật khẩu`, gỡ toàn bộ animation.
-- Test: **111** backend-bridge + **81** integration + **11** Rust unit = **203 PASS**; build 0 lỗi/0 warning.
+- **Sửa Critical mất dữ liệu exe đơn lẻ:** khi đổi version chỉ thay các entry bundle (`toolbox_backend.py`, `runtime/`, `bundle_manifest.sha256`, `bundle_version.txt`), giữ nguyên `settings.json`/`queue.json`/`history.json`/`logs/`/`Toolbox Downloads/`/`important_library/`; verify manifest SHA-256 toàn bộ runtime + chống reparse từng file.
+- **Update check hết lỗi 403 rate limit:** khi GitHub API ẩn danh bị 403/429, tự fallback sang trang GitHub Releases HTML để lấy tag + digest sha256 của asset (không cần token).
+- **Bảo mật MAS:** tải script về file tạm, kiểm SHA-256 ghim mới chạy (fail-closed); có xác nhận rõ ràng trước khi kích hoạt (banner hiện ở mọi tab).
+- **Updater:** `DEV_UPDATE_OVERRIDE` build-time (bundle release = False nên env override bị bỏ qua); apply cũng loại trừ dữ liệu người dùng/tools (`/XD`/`/XF`); `verify_start` kiểm đúng đường dẫn exe + chờ Python bridge con; rollback `/E` giữ `source-code.bak` khi lỗi; tar chỉ dùng `%SystemRoot%\System32\tar.exe`.
+- **Xác nhận thao tác nguy hiểm:** thêm banner xác nhận cho Tối ưu an toàn (23 tweak), Disk Cleanup/WinSxS, Xoá file tạm, NTP pool.
+- **Frontend:** đọc file thả UTF-16/UTF-32 có BOM; giữ nguyên toàn bộ animation đã gỡ từ v3.2.0.
+- Test: **114** backend-bridge + **81** integration + **12** Rust unit = **207 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
 
@@ -30,7 +32,7 @@ Vào mục **Releases** → bản mới nhất `v3.2.2`:
     └── frontend/ (Rust/iced + tests + build_bundle.py + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.2-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.3-full.zip` ở Releases.
 
 ## Build lại
 

@@ -38,18 +38,22 @@ fn main() {
         panic!("build_bundle.py that bai: {status}");
     }
     let meta = std::fs::read_to_string(&meta_path).expect("doc backend_bundle.meta");
+    let mut manifest_sha = String::new();
     let mut backend_sha = String::new();
     let mut python_sha = String::new();
     for line in meta.lines() {
-        if let Some(v) = line.strip_prefix("backend=") {
+        if let Some(v) = line.strip_prefix("manifest=") {
+            manifest_sha = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("backend=") {
             backend_sha = v.trim().to_string();
         } else if let Some(v) = line.strip_prefix("python=") {
             python_sha = v.trim().to_string();
         }
     }
-    if backend_sha.len() != 64 || python_sha.len() != 64 {
+    if manifest_sha.len() != 64 || backend_sha.len() != 64 || python_sha.len() != 64 {
         panic!("backend_bundle.meta thieu hash");
     }
+    println!("cargo:rustc-env=TOOLBOX_BUNDLE_MANIFEST_SHA256={manifest_sha}");
     println!("cargo:rustc-env=TOOLBOX_BUNDLE_BACKEND_SHA256={backend_sha}");
     println!("cargo:rustc-env=TOOLBOX_BUNDLE_PYTHON_SHA256={python_sha}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.2.2** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.2.3** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.2.2 + backend bundle)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.2.3 + backend bundle)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,8 +27,8 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Muốn build lại từ mã nguồn cần đặt sẵn `runtime/python/` (và `psutil`) cạnh `toolbox_backend.py` vì `build.rs` nhúng runtime vào exe; dùng bản `Toolbox-v3.2.2-full.zip` để có đủ.
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.2.2-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc **chỉ cần `Toolbox.exe`** — exe đã nhúng sẵn backend Python + runtime, lần đầu tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code`; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Muốn build lại từ mã nguồn cần đặt sẵn `runtime/python/` (và `psutil`) cạnh `toolbox_backend.py` vì `build.rs` nhúng runtime vào exe; dùng bản `Toolbox-v3.2.3-full.zip` để có đủ.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.2.3-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc **chỉ cần `Toolbox.exe`** — exe đã nhúng sẵn backend Python + runtime, lần đầu tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code`; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -86,7 +86,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện (v3.2.2):**
+- **Giao diện (v3.2.3):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -143,6 +143,15 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     bằng `tar.exe` (có kiểm `bundle_version.txt` để tự cập nhật sau auto-update); các tool nặng
     (`ffmpeg/deno/yt-dlp/aria2c`) vẫn tự tải khi cần. Updater dùng `TOOLBOX_EXE_PATH` để thay đúng
     exe đang chạy và cập nhật đúng thư mục source-code đang hoạt động (portable hoặc exe đơn lẻ).
+  - **Audit v3.2.3 (vòng 13 — subagent):** sửa Critical mất dữ liệu exe đơn lẻ: chỉ thay các entry
+    bundle (`toolbox_backend.py`, `runtime/`, `bundle_manifest.sha256`, `bundle_version.txt`), giữ
+    nguyên settings/logs/queue/history/Toolbox Downloads/important_library; verify manifest SHA-256
+    toàn bộ runtime + chống reparse từng file; tar fail-closed (chỉ `%SystemRoot%\System32\tar.exe`);
+    xác nhận trước khi kích hoạt MAS (banner hiện ở mọi tab) và trước tweak/disk_cleanup/temp_cleanup/
+    ntp_pool; MAS tải về file tạm, kiểm SHA-256 ghim mới chạy (fail-closed); `DEV_UPDATE_OVERRIDE`
+    build-time (bundle release = False, env override bị bỏ qua); `check_update` fallback sang trang
+    GitHub Releases HTML khi API 403 rate limit; updater apply cũng `/XD`/`/XF` dữ liệu người dùng,
+    `verify_start` chờ luôn Python bridge con; file thả UTF-32LE; test mới.
   - **Audit v3.2.2 (vòng 12 — subagent):** khoá override `update_url.txt`/`update_signer.txt`/env
     (chỉ test/dev qua `TOOLBOX_ALLOW_UPDATE_OVERRIDE=1`, release luôn dùng hằng ghim); thêm xác
     nhận rõ ràng trước khi chạy MAS PowerShell từ xa (kích hoạt); `verify_start` kiểm đúng

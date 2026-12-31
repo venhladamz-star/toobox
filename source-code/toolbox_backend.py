@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.2"
+APP_VERSION = "3.2.3"
 
 
 class DummyStream(io.StringIO):
@@ -4569,6 +4569,18 @@ def _bridge_no_window():
     return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
+MAS_SCRIPT_URL = "https://get.activated.win"
+# Script MAS hiện tại (wrapper PowerShell tải MAS_AIO.cmd từ commit ghim của massgravel).
+# Script đổi bản -> hash lệch -> fail-closed, chỉ chạy script đã xác minh SHA-256.
+MAS_SCRIPT_SHA256 = "30ff8608863bd4d1a3bd2f5907ac1cfd9e88a89ba3ff4847fd6e6951f9cab7b7"
+MAS_SCRIPT_MAX_BYTES = 65536
+
+
+def _verify_mas_script(data):
+    got = hashlib.sha256(data or b"").hexdigest().lower()
+    return got == MAS_SCRIPT_SHA256.lower(), got
+
+
 def _bridge_mas(kind, emit):
     sw = {"win": "/HWID", "office": "/Ohook", "both": "/HWID /Ohook"}.get(kind)
     if not sw:
@@ -4580,43 +4592,77 @@ def _bridge_mas(kind, emit):
         )
         emit({"event": "done", "ok": False, "error": "Office chưa được cài"})
         return
-    ps_cmds = [
-        "& ([ScriptBlock]::Create((irm https://get.activated.win))) " + sw,
-        "& ([ScriptBlock]::Create((curl.exe -s --doh-url https://1.1.1.1/dns-query "
-        "https://get.activated.win | Out-String))) " + sw,
-        "& ([ScriptBlock]::Create((Invoke-WebRequest -UseBasicParsing "
-        "https://get.activated.win).Content)) " + sw,
-    ]
-    last = ""
-    for i, ps_cmd in enumerate(ps_cmds, 1):
-        emit({"event": "line", "text": "Lần %d/3 — powershell %s" % (i, sw)})
-        try:
-            p = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + ps_cmd,
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=180,
-                creationflags=_bridge_no_window(),
+    script_path = None
+    try:
+        req = urllib.request.Request(
+            MAS_SCRIPT_URL,
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        )
+        with _open_url(req, timeout=30) as resp:
+            data = resp.read(MAS_SCRIPT_MAX_BYTES + 1)
+        if len(data) > MAS_SCRIPT_MAX_BYTES:
+            raise RuntimeError("Script MAS vượt quá kích thước cho phép.")
+        ok, got = _verify_mas_script(data)
+        if not ok:
+            raise RuntimeError(
+                "Script MAS đã thay đổi (SHA-256 %s không khớp bản ghim). "
+                "Cập nhật Toolbox để dùng bản mới." % got[:12]
             )
-            for ln in ((p.stdout or "") + "\n" + (p.stderr or "")).splitlines():
-                if ln.strip():
-                    emit({"event": "line", "text": ln.strip()[:240]})
-            if p.returncode == 0:
-                emit({"event": "done", "ok": True})
-                return
-            last = "mã thoát %s" % p.returncode
-        except Exception as exc:
-            last = str(exc)
-    emit({"event": "done", "ok": False, "error": last or "thất bại sau 3 lần thử"})
+        fd, script_path = tempfile.mkstemp(prefix="toolbox_mas_", suffix=".ps1")
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except Exception as exc:
+        if script_path:
+            try:
+                os.remove(script_path)
+            except OSError:
+                pass
+        emit({"event": "line", "text": "✕ " + str(exc)})
+        emit({"event": "done", "ok": False, "error": str(exc)})
+        return
+    try:
+        emit(
+            {
+                "event": "line",
+                "text": "Đã xác minh SHA-256 script MAS — chạy powershell %s" % sw,
+            }
+        )
+        quoted = script_path.replace("'", "''")
+        ps_cmd = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '%s' %s" % (
+            quoted,
+            sw,
+        )
+        p = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                ps_cmd,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+            creationflags=_bridge_no_window(),
+        )
+        for ln in ((p.stdout or "") + "\n" + (p.stderr or "")).splitlines():
+            if ln.strip():
+                emit({"event": "line", "text": ln.strip()[:240]})
+        if p.returncode == 0:
+            emit({"event": "done", "ok": True})
+        else:
+            emit({"event": "done", "ok": False, "error": "mã thoát %s" % p.returncode})
+    except Exception as exc:
+        emit({"event": "done", "ok": False, "error": str(exc)})
+    finally:
+        if script_path:
+            try:
+                os.remove(script_path)
+            except OSError:
+                pass
 
 
 def _bridge_office_download(kind, emit):
@@ -5242,9 +5288,16 @@ def _normalize_update_url(url):
     return _validate_remote_url(url, "URL cập nhật")
 
 
+# build_bundle.py thay True -> False khi nhúng backend vào Toolbox.exe (release).
+# Nhờ vậy bản release không thể bị override URL/signer dù đặt biến môi trường.
+DEV_UPDATE_OVERRIDE = True
+
+
 def _update_override_allowed():
-    """Chỉ test/dev được ghi đè URL/signer; bản release luôn dùng hằng ghim."""
-    return os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE") == "1"
+    """Chỉ test/dev (chạy từ source) + env mới được ghi đè URL/signer."""
+    return bool(DEV_UPDATE_OVERRIDE) and (
+        os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE") == "1"
+    )
 
 
 def _update_manifest_url(a=None):
@@ -5433,8 +5486,74 @@ def _update_from_github_release(data):
     return out
 
 
+def _parse_github_expanded_assets(html, owner, repo, tag):
+    """Bóc assets + digest từ trang HTML expanded_assets của GitHub Releases.
+
+    Dùng khi API ẩn danh bị rate limit 60 req/giờ (HTTP 403) — trang web GitHub
+    không bị giới hạn đó và vẫn hiển thị digest sha256 của từng asset.
+    """
+    owners = (owner, repo, tag)
+    if not all(owners) or any(
+        not re.fullmatch(r"[A-Za-z0-9._-]+", str(x)) for x in owners
+    ):
+        raise RuntimeError("Thông tin repo/tag GitHub không hợp lệ.")
+    assets = []
+    seen = set()
+    for m in re.finditer(
+        r'aria-label="Copy to clipboard digest for ([^"]+)"[^>]*?value="sha256:([0-9a-fA-F]{64})"',
+        html or "",
+    ):
+        name = m.group(1).strip()
+        digest = "sha256:" + m.group(2).lower()
+        if name in seen:
+            continue
+        seen.add(name)
+        assets.append(
+            {
+                "name": name,
+                "browser_download_url": "https://github.com/%s/%s/releases/download/%s/%s"
+                % (owner, repo, tag, urllib.parse.quote(name)),
+                "digest": digest,
+            }
+        )
+    return {"tag_name": tag, "name": "Toolbox " + tag, "body": "", "assets": assets}
+
+
+def _github_release_via_html(owner, repo, timeout=10):
+    """Fallback không dùng API: đọc /releases/latest rồi trang expanded_assets."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+        "Accept": "text/html,application/xhtml+xml",
+    }
+    latest_url = "https://github.com/%s/%s/releases/latest" % (owner, repo)
+    req = urllib.request.Request(latest_url, headers=headers)
+    with _open_url(req, timeout=timeout) as resp:
+        final_url = resp.geturl()
+        resp.read()
+    m = re.search(r"/releases/tag/([^/?#]+)", final_url or "")
+    if not m:
+        raise RuntimeError("Không xác định được tag bản mới nhất từ GitHub.")
+    tag = urllib.parse.unquote(m.group(1)).strip()
+    exp_url = "https://github.com/%s/%s/releases/expanded_assets/%s" % (
+        owner,
+        repo,
+        urllib.parse.quote(tag),
+    )
+    req2 = urllib.request.Request(exp_url, headers=headers)
+    with _open_url(req2, timeout=timeout) as resp2:
+        html = resp2.read().decode("utf-8", "replace")
+    data = _parse_github_expanded_assets(html, owner, repo, tag)
+    if not data["assets"]:
+        raise RuntimeError("Trang release GitHub không có digest sha256 của asset.")
+    return data
+
+
 def check_update(manifest_url=None, current_version=None, timeout=10):
-    """Đọc thông tin bản mới nhất từ GitHub Releases API (mặc định) hoặc manifest JSON."""
+    """Đọc thông tin bản mới nhất từ GitHub Releases API (mặc định) hoặc manifest JSON.
+
+    Nếu GitHub API ẩn danh bị rate limit (403/429), tự fallback sang trang HTML
+    GitHub Releases (lấy tag + digest sha256 của asset), không cần token.
+    """
     manifest_url = _normalize_update_url(manifest_url or _update_manifest_url() or "")
     if not manifest_url:
         raise RuntimeError(
@@ -5443,9 +5562,25 @@ def check_update(manifest_url=None, current_version=None, timeout=10):
     headers = {"User-Agent": "Toolbox-updater"}
     if "api.github.com" in manifest_url.lower():
         headers["Accept"] = "application/vnd.github+json"
-    req = urllib.request.Request(manifest_url, headers=headers)
-    with _open_url(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
+    data = None
+    api_exc = None
+    try:
+        req = urllib.request.Request(manifest_url, headers=headers)
+        with _open_url(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception as exc:
+        api_exc = exc
+        m = re.search(
+            r"api\.github\.com/repos/([^/]+)/([^/]+)/releases/latest",
+            manifest_url,
+            re.I,
+        )
+        if not m:
+            raise
+        try:
+            data = _github_release_via_html(m.group(1), m.group(2), timeout=timeout)
+        except Exception:
+            raise api_exc
     if not isinstance(data, dict):
         raise RuntimeError("Dữ liệu cập nhật không hợp lệ.")
     if "tag_name" in data and "assets" in data:
@@ -5607,6 +5742,20 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
     return pkg_dir, got
 
 
+def _update_verify_ps(target):
+    """Lệnh PowerShell kiểm đúng exe đích VÀ python bridge con đã chạy."""
+    proc_name = os.path.splitext(os.path.basename(target))[0].replace("'", "''")
+    target_ps = target.replace("'", "''")
+    return (
+        "$p = Get-Process -Name '%s' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Path -eq '%s' } | Sort-Object StartTime -Descending | "
+        "Select-Object -First 1; if ($p -and (Get-CimInstance Win32_Process | "
+        "Where-Object { $_.Name -eq 'python.exe' -and $_.ParentProcessId -eq $p.Id "
+        "-and $_.CommandLine -like '*toolbox_backend.py*' })) { exit 0 } else { exit 1 }"
+        % (proc_name, target_ps)
+    )
+
+
 def stage_update(manifest, pid=None, upd_dir=None):
     """Tải bản mới, verify SHA-256 + chữ ký, tạo script thay file (có backup/rollback)."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -5716,18 +5865,15 @@ def stage_update(manifest, pid=None, upd_dir=None):
         if have_src:
             lines += [
                 "set SRC_APPLIED=1",
-                'robocopy "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
-                % (pkg_src, src_dst),
+                'robocopy "%s" "%s" /E /IS /IT /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
+                % (pkg_src, src_dst, xd, xf),
                 "if errorlevel 8 goto rollback",
             ]
-        proc_name = os.path.splitext(os.path.basename(target))[0].replace("'", "''")
-        target_ps = target.replace("'", "''")
         verify_lines = [
             'start "" "%s"' % target,
             "set /a START_TRY=0",
             ":verify_start",
-            "powershell -NoProfile -Command \"if (Get-Process -Name '%s' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%s' }) { exit 0 } else { exit 1 }\" >nul 2>&1"
-            % (proc_name, target_ps),
+            'powershell -NoProfile -Command "%s" >nul 2>&1' % _update_verify_ps(target),
             "if not errorlevel 1 goto verify_ok",
             "set /a START_TRY+=1",
             "if %START_TRY% GEQ 30 goto rollback",
@@ -5832,11 +5978,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         'start "" "%s"' % target,
         "set /a START_TRY=0",
         ":verify_start",
-        "powershell -NoProfile -Command \"if (Get-Process -Name '%s' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%s' }) { exit 0 } else { exit 1 }\" >nul 2>&1"
-        % (
-            os.path.splitext(os.path.basename(target))[0].replace("'", "''"),
-            target.replace("'", "''"),
-        ),
+        'powershell -NoProfile -Command "%s" >nul 2>&1' % _update_verify_ps(target),
         "if not errorlevel 1 goto verify_ok",
         "set /a START_TRY+=1",
         "if %START_TRY% GEQ 30 goto rollback",

@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.2", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.3", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -720,6 +720,44 @@ def main():
                 os.environ.pop("TOOLBOX_UPDATE_SIGNER", None)
             else:
                 os.environ["TOOLBOX_UPDATE_SIGNER"] = prev_s
+        good_mas = b"demo mas script"
+        orig_mas_sha = mod.MAS_SCRIPT_SHA256
+        try:
+            mod.MAS_SCRIPT_SHA256 = hashlib.sha256(good_mas).hexdigest()
+            ok(
+                "verify_mas_script fail-closed theo SHA-256",
+                mod._verify_mas_script(good_mas)[0] is True
+                and mod._verify_mas_script(good_mas + b"!")[0] is False
+                and mod._verify_mas_script(b"")[0] is False,
+            )
+        finally:
+            mod.MAS_SCRIPT_SHA256 = orig_mas_sha
+        ok(
+            "MAS_SCRIPT_SHA256 là hash sha256 64 hex",
+            len(mod.MAS_SCRIPT_SHA256) == 64
+            and all(c in "0123456789abcdef" for c in mod.MAS_SCRIPT_SHA256),
+        )
+        h1 = "a" * 64
+        h2 = "b" * 64
+        sample_html = (
+            '<clipboard-copy aria-label="Copy to clipboard digest for Toolbox.exe" '
+            'type="button" value="sha256:%s">'
+            '<clipboard-copy aria-label="Copy to clipboard digest for Toolbox-update.zip" '
+            'type="button" value="sha256:%s">'
+        ) % (h1, h2)
+        parsed_html = mod._update_from_github_release(
+            mod._parse_github_expanded_assets(
+                sample_html, "venhladamz-star", "toobox", "v9.9.9"
+            )
+        )
+        ok(
+            "fallback GitHub HTML parse đúng tag + digest asset",
+            parsed_html["latest"] == "9.9.9"
+            and parsed_html["sha256"] == h1
+            and parsed_html["package_sha256"] == h2
+            and parsed_html["url"].endswith("/v9.9.9/Toolbox.exe"),
+            str(parsed_html),
+        )
         app_url_bad = False
         try:
             mod._validate_app_download_url(
@@ -1235,7 +1273,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.2"
+            and v["data"]["version"] == "3.2.3"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1348,7 +1386,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.2" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.3" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
