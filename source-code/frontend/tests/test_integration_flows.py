@@ -1196,6 +1196,8 @@ def test_update(mod):
             fake_yt.write_bytes(b"old-yt")
             mod._write_tool_sha(fake_yt)
             orig_http = mod._http_get_text
+            orig_pin_yt = mod.PINNED_YTDLP_SHA256
+            mod.PINNED_YTDLP_SHA256 = hashlib.sha256(b"old-yt").hexdigest()
             try:
 
                 def fake_http(url, headers=None):
@@ -1210,6 +1212,7 @@ def test_update(mod):
                 def fake_fetch(url, headers, dest, on_chunk=None, timeout=60):
                     calls["fetch"] += 1
                     Path(dest).write_bytes(b"new-yt")
+                    mod.PINNED_YTDLP_SHA256 = hashlib.sha256(b"new-yt").hexdigest()
                     calls["ver"] = "2026.12.12"
                     return 6
 
@@ -1242,6 +1245,7 @@ def test_update(mod):
                 # checksum sai → giữ bản cũ, không thay file
                 fake_yt.write_bytes(b"old-yt2")
                 mod._write_tool_sha(fake_yt)
+                mod.PINNED_YTDLP_SHA256 = hashlib.sha256(b"old-yt2").hexdigest()
                 calls["ver"] = "2025.01.01"
 
                 def fake_http_bad(url, headers=None):
@@ -1268,6 +1272,7 @@ def test_update(mod):
                 )
             finally:
                 mod._http_get_text = orig_http
+                mod.PINNED_YTDLP_SHA256 = orig_pin_yt
         finally:
             mod.verify_update_signature = orig_verify_sig
             mod.verify_package_signature = orig_verify_pkg

@@ -24,10 +24,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+
 def _is_ps_call(argv):
     return bool(argv) and (
         argv[0] == "powershell" or str(argv[0]).lower().endswith("powershell.exe")
     )
+
 
 SOURCE_ROOT = Path(os.environ.get("TOOLBOX_HOME", HERE.parents[1]))
 BACKEND = Path(os.environ.get("TOOLBOX_BACKEND", SOURCE_ROOT / "toolbox_backend.py"))
@@ -101,7 +103,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.13", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.14", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -796,7 +798,9 @@ def main():
             p_bom = Path(td_bom) / "bom.html"
             p_bom.write_bytes(b"\xff\xfe" + "Xin ch\u00e0o".encode("utf-16-le"))
             p_bom32 = Path(td_bom) / "bom32.html"
-            p_bom32.write_bytes(b"\xff\xfe\x00\x00" + "Xin ch\u00e0o".encode("utf-32-le"))
+            p_bom32.write_bytes(
+                b"\xff\xfe\x00\x00" + "Xin ch\u00e0o".encode("utf-32-le")
+            )
             ok(
                 "_read_text_auto doc UTF-16/UTF-32 BOM",
                 mod._read_text_auto(p_bom) == "Xin ch\u00e0o"
@@ -1159,10 +1163,13 @@ def main():
             and not (fdir / "ffmpeg_sha256.txt").exists(),
         )
         mod._ffmpeg_write_sha(paths_f)
+        orig_pin_ff = mod.PINNED_FFMPEG_SHA256
+        mod.PINNED_FFMPEG_SHA256 = hashlib.sha256(fdata).hexdigest()
         ok(
             "_ffmpeg_sha_ok khớp sau khi ghi hash đã xác minh",
             mod._ffmpeg_sha_ok(paths_f) is True,
         )
+        mod.PINNED_FFMPEG_SHA256 = orig_pin_ff
         fexe.write_bytes(b"tampered")
         ok("_ffmpeg_sha_ok phát hiện file bị sửa", mod._ffmpeg_sha_ok(paths_f) is False)
 
@@ -1266,6 +1273,8 @@ def main():
         yp = tmp / "yt-dlp.exe"
         yp.write_bytes(b"x")
         mod._write_tool_sha(yp)
+        orig_pin_yt = mod.PINNED_YTDLP_SHA256
+        mod.PINNED_YTDLP_SHA256 = hashlib.sha256(b"x").hexdigest()
         fetch_calls = []
 
         def run_timeout(*_a, **_k):
@@ -1318,7 +1327,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.13"
+            and v["data"]["version"] == "3.2.14"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1431,7 +1440,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.13" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.14" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.13"
+APP_VERSION = "3.2.14"
 
 
 class DummyStream(io.StringIO):
@@ -541,13 +541,18 @@ def _fetch_to_file(url, headers, dest, on_chunk=None, timeout=60):
         raise
 
 
-_YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+PINNED_YTDLP_SHA256 = "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
+PINNED_DENO_SHA256 = "428008ea031e5de664a50d321e1f628bde45d6d40d333e861868b1af412340b2"
+PINNED_FFMPEG_SHA256 = "67ebae5443a237daddee991149f328a87bc74d977a13ab2ab132b2e4314a1636"
+PINNED_YTDLP_VERSION = "2026.12.12"
+PINNED_DENO_VERSION = "2.9.10"
+_YTDLP_URL = "https://github.com/yt-dlp/yt-dlp/releases/download/%s/yt-dlp.exe" % PINNED_YTDLP_VERSION
 _YTDLP_SUMS_URL = (
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS"
 )
 _DENO_ZIP_URL = (
-    "https://github.com/denoland/deno/releases/latest/download/"
-    "deno-x86_64-pc-windows-msvc.zip"
+    "https://github.com/denoland/deno/releases/download/v%s/"
+    "deno-x86_64-pc-windows-msvc.zip" % PINNED_DENO_VERSION
 )
 
 
@@ -640,6 +645,16 @@ def _tool_sha_ok(exe):
         return False
 
 
+def _file_sha_matches(exe, want):
+    try:
+        if not exe or not os.path.isfile(exe):
+            return False
+        _assert_no_reparse(exe)
+        return _sha256_file(exe).lower() == str(want or "").lower()
+    except Exception:
+        return False
+
+
 def _write_tool_sha(exe):
     try:
         _assert_no_reparse(exe)
@@ -657,7 +672,7 @@ def _write_tool_sha(exe):
 def deno_version(paths):
     """Chuỗi version nếu deno.exe chạy được, else ''."""
     exe = paths.get("deno")
-    if not exe or not os.path.exists(exe) or not _tool_sha_ok(exe):
+    if not exe or not os.path.exists(exe) or not _file_sha_matches(exe, PINNED_DENO_SHA256):
         return ""
     try:
         r = subprocess.run(
@@ -890,7 +905,7 @@ def ensure_ytdlp(paths, log=None, run=None, fetch=None):
 
     run = run or _ytdlp_run
     exists = os.path.exists(paths["yt_dlp"])
-    ver = _ytdlp_version(paths, run) if exists and _tool_sha_ok(paths["yt_dlp"]) else ""
+    ver = _ytdlp_version(paths, run) if exists and _file_sha_matches(paths["yt_dlp"], PINNED_YTDLP_SHA256) else ""
     if ver == "":
         why = (
             "Không tìm thấy yt-dlp.exe"
@@ -905,6 +920,9 @@ def ensure_ytdlp(paths, log=None, run=None, fetch=None):
                 f"✗ Thất bại khi tải yt-dlp: {str(e)}\n Kiểm tra kết nối mạng!\n",
                 "danger",
             )
+            return "failed"
+        if not _file_sha_matches(paths["yt_dlp"], PINNED_YTDLP_SHA256):
+            _log("yt-dlp downloaded hash mismatch pinned release.\n", "danger")
             return "failed"
         ver = _ytdlp_version(paths, run)
         if ver is None:
@@ -2897,16 +2915,8 @@ def _ffmpeg_sha_ok(paths):
         actual = _sha256_file(exe).lower()
     except Exception:
         return False
-    sha_file = _ffmpeg_sha_path(paths)
-    if os.path.isfile(sha_file):
-        try:
-            with open(sha_file, "r", encoding="utf-8") as f:
-                want = f.read().strip().lower()
-        except Exception:
-            want = ""
-        return bool(want) and actual == want
-    # Thiếu file hash (bản cũ/chưa xác minh) → fail-closed để tải lại bản có digest.
-    return False
+    # Pin cung theo ban release (khong tin sidecar trong thu muc nguoi dung).
+    return actual == PINNED_FFMPEG_SHA256.lower()
 
 
 def _ffmpeg_write_sha(paths):
