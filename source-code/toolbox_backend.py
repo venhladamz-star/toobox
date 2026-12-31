@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.14"
+APP_VERSION = "3.2.15"
 
 
 class DummyStream(io.StringIO):
@@ -2876,8 +2876,9 @@ def parse_tb_progress_line(line):
 
 FFMPEG_ZIP_URL = (
     "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/"
-    "latest/ffmpeg-master-latest-win64-gpl.zip"
+    "autobuild-2026-12-29-21-23/ffmpeg-N-131176-g79dde473d1-win64-gpl.zip"
 )
+FFMPEG_ZIP_SHA256 = "85e2f7a01b1f4df5304402f861c0582270b6264a57a639147acdb291bc2c75b3"
 
 
 def _ffmpeg_remote_etag(timeout=10):
@@ -3019,9 +3020,7 @@ def download_ffmpeg_auto_redirect(app, paths):
         )
         # Xác minh SHA-256 của zip theo GitHub release asset digest (nếu có).
         try:
-            expected_zip = github_asset_digest(
-                "yt-dlp/FFmpeg-Builds", "ffmpeg-master-latest-win64-gpl.zip"
-            )
+            expected_zip = FFMPEG_ZIP_SHA256
         except Exception as exc:
             expected_zip = ""
             app._log_to_dl_console(

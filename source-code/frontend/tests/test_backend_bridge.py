@@ -103,7 +103,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.14", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.15", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -1187,6 +1187,7 @@ def main():
             mod._ffmpeg_remote_etag,
             mod._fetch_to_file,
             mod.github_asset_digest,
+            mod.FFMPEG_ZIP_SHA256,
         )
 
         class _FakeAdapter:
@@ -1201,12 +1202,14 @@ def main():
             mod._ffmpeg_remote_etag = lambda *a, **k: "etag-new"
             mod._fetch_to_file = fake_ff_fetch
             mod.github_asset_digest = lambda *a, **k: hashlib.sha256(zbytes).hexdigest()
+            mod.FFMPEG_ZIP_SHA256 = hashlib.sha256(zbytes).hexdigest()
             ff_res = mod.download_ffmpeg_auto_redirect(_FakeAdapter(), paths_b)
         finally:
             (
                 mod._ffmpeg_remote_etag,
                 mod._fetch_to_file,
                 mod.github_asset_digest,
+                mod.FFMPEG_ZIP_SHA256,
             ) = orig_ff
         ok(
             "FFmpeg zip thiếu ffmpeg.exe → fail-closed, không ghi SHA giả",
@@ -1327,7 +1330,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.14"
+            and v["data"]["version"] == "3.2.15"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1440,7 +1443,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.14" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.15" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
