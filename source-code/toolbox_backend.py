@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.12"
+APP_VERSION = "3.2.13"
 
 
 class DummyStream(io.StringIO):
@@ -610,10 +610,54 @@ def authenticode_status(path, runner=None):
     )
 
 
+def _is_admin():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _tool_sha_path(exe):
+    return str(exe) + ".sha256"
+
+
+def _tool_sha_ok(exe):
+    """File tool ph?i kh?p sidecar hash ?? ghi sau l?n t?i ?? x?c minh."""
+    exe = str(exe or "")
+    if not exe or not os.path.isfile(exe):
+        return False
+    try:
+        _assert_no_reparse(exe)
+        sp = _tool_sha_path(exe)
+        if not os.path.isfile(sp):
+            return False
+        _assert_no_reparse(sp)
+        want = open(sp, "r", encoding="utf-8").read().strip().lower()
+        if len(want) != 64:
+            return False
+        return _sha256_file(exe).lower() == want
+    except Exception:
+        return False
+
+
+def _write_tool_sha(exe):
+    try:
+        _assert_no_reparse(exe)
+        actual = _sha256_file(exe).lower()
+        sp = _tool_sha_path(exe)
+        tmp = sp + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(actual)
+        os.replace(tmp, sp)
+        return True
+    except Exception:
+        return False
+
+
 def deno_version(paths):
     """Chuỗi version nếu deno.exe chạy được, else ''."""
     exe = paths.get("deno")
-    if not exe or not os.path.exists(exe):
+    if not exe or not os.path.exists(exe) or not _tool_sha_ok(exe):
         return ""
     try:
         r = subprocess.run(
@@ -685,6 +729,7 @@ def ensure_deno(paths, log=None, fetch=None, version=None, extract=None, verify=
                 with zf.open("deno.exe") as src, open(tmp_exe, "wb") as dst:
                     shutil.copyfileobj(src, dst)
             os.replace(tmp_exe, paths["deno"])
+        _write_tool_sha(paths["deno"])
         if version(paths):
             _log("✓ Đã cài Deno cho YouTube.", "ok")
             return "installed"
@@ -818,6 +863,7 @@ def _install_ytdlp(paths, fetch=None, force=False, verify=None):
             if not verify(tmp):
                 raise RuntimeError("Checksum yt-dlp không khớp — không thay file cũ")
             os.replace(tmp, paths["yt_dlp"])
+            _write_tool_sha(paths["yt_dlp"])
         finally:
             if os.path.exists(tmp):
                 try:
@@ -844,7 +890,7 @@ def ensure_ytdlp(paths, log=None, run=None, fetch=None):
 
     run = run or _ytdlp_run
     exists = os.path.exists(paths["yt_dlp"])
-    ver = _ytdlp_version(paths, run) if exists else ""
+    ver = _ytdlp_version(paths, run) if exists and _tool_sha_ok(paths["yt_dlp"]) else ""
     if ver == "":
         why = (
             "Không tìm thấy yt-dlp.exe"
@@ -2847,6 +2893,7 @@ def _ffmpeg_sha_ok(paths):
     if not exe or not os.path.isfile(exe):
         return False
     try:
+        _assert_no_reparse(exe)
         actual = _sha256_file(exe).lower()
     except Exception:
         return False
@@ -4955,6 +5002,12 @@ def _bridge_download(a, emit):
                 else "📝 Đã bật chapters.",
                 "n",
             )
+        if want_pot and _is_admin():
+            adapter._log_to_dl_console(
+                "? PO Token: b? qua plugin trong th? m?c ng??i d?ng khi ch?y Admin.",
+                "warn",
+            )
+            want_pot = False
         if want_pot:
             plugin_dir = os.path.join(
                 paths.get("base_dir", ""), "important_library", "yt-dlp-plugins"

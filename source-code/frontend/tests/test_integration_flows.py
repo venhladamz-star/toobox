@@ -1194,6 +1194,7 @@ def test_update(mod):
             calls = {"fetch": 0, "ver": "2025.01.01", "u_called": False}
             fake_yt = root / "yt-dlp.exe"
             fake_yt.write_bytes(b"old-yt")
+            mod._write_tool_sha(fake_yt)
             orig_http = mod._http_get_text
             try:
 
@@ -1240,6 +1241,7 @@ def test_update(mod):
                 )
                 # checksum sai → giữ bản cũ, không thay file
                 fake_yt.write_bytes(b"old-yt2")
+                mod._write_tool_sha(fake_yt)
                 calls["ver"] = "2025.01.01"
 
                 def fake_http_bad(url, headers=None):
