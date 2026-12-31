@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.6";
+const APP_VERSION: &str = "3.1.7";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -248,20 +248,21 @@ const DL_NOTES_COUNT: usize = 9;
 
 // Chỉ chấp nhận script cập nhật thật nằm trong %TEMP%\ToolboxUpdate\apply_update.cmd.
 fn valid_update_script(path: &str) -> bool {
-    let p = Path::new(path);
-    if !p.is_file() {
+    let Ok(real) = std::fs::canonicalize(Path::new(path)) else {
+        return false;
+    };
+    if !real.is_file() {
         return false;
     }
-    let name_ok = p
+    let name_ok = real
         .file_name()
         .map(|n| n.to_string_lossy().eq_ignore_ascii_case("apply_update.cmd"))
         .unwrap_or(false);
-    let dir_ok = p
-        .parent()
-        .and_then(|d| d.file_name())
-        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("ToolboxUpdate"))
-        .unwrap_or(false);
-    name_ok && dir_ok
+    let expected_dir = std::env::temp_dir().join("ToolboxUpdate");
+    let Ok(expected_real) = std::fs::canonicalize(expected_dir) else {
+        return false;
+    };
+    name_ok && real.parent() == Some(expected_real.as_path())
 }
 
 // Watchdog bridge: quá thời gian cho lệnh không phải tải dài → kill cây Python, reset busy.
@@ -1292,7 +1293,14 @@ impl App {
     fn retry_download_job(&mut self, mut job: DlJob) {
         self.job_seq = self.job_seq.saturating_add(1);
         job.id = self.job_seq;
-        if self.busy || self.retry_due.is_some() {
+        // Bấm Thử lại khi đang đếm ngược = chạy ngay (huỷ hẹn giờ) để RetryTick
+        // không chạy thêm lần nữa gây tải trùng.
+        if self.retry_due.is_some() {
+            self.retry_due = None;
+            self.retry_job = None;
+            self.retry_attempt = 0;
+        }
+        if self.busy {
             self.download_queue.push_front(job.clone());
             self.save_queue();
             self.push_log(format!("↻ Đã xếp lại vào đầu hàng đợi: {}", job.url));
@@ -1392,6 +1400,12 @@ impl App {
                 return;
             }
         };
+        // Có dữ liệu JSON hợp lệ từ bridge = backend đang sống; làm mới watchdog
+        // theo inactivity để tác vụ dài có progress không bị giết oan.
+        self.backend_ok = true;
+        if self.busy {
+            self.busy_since = Some(Instant::now());
+        }
         if v.get("event").is_some() {
             self.handle_stream(&v);
         } else {
@@ -1458,6 +1472,10 @@ impl App {
             "done" => {
                 let ok = v["ok"].as_bool().unwrap_or(false);
                 let pending = self.pending;
+                if ok {
+                    // Hoàn tất thắng yêu cầu huỷ đang chờ → tránh ghi 2 history/toast mâu thuẫn.
+                    self.cancelling_download = false;
+                }
                 if pending == Some("app_update") {
                     if ok {
                         let updated = v["updated"].as_bool().unwrap_or(false);
@@ -1555,6 +1573,10 @@ impl App {
                     };
                     self.push_log(msg.clone());
                     self.detail = "Hoàn tất.".into();
+                    if pending == Some("restore_point") {
+                        // Danh sách điểm khôi phục đã cũ → lần sau mở tab 3 sẽ tải lại.
+                        self.restore_loaded = false;
+                    }
                     if pending == Some("download_start") {
                         self.retry_attempt = 0;
                         self.retry_due = None;
@@ -1665,6 +1687,11 @@ impl App {
         let pending = self.pending;
         if v["ok"].as_bool() == Some(false) {
             let err = v["error"].as_str().unwrap_or(raw).to_string();
+            self.progress = 0.0;
+            self.check_update_manual = false;
+            if pending != Some("restore_points") {
+                self.detail = "Có lỗi — xem nhật ký.".into();
+            }
             if pending == Some("restore_points") {
                 // Giữ restore_loaded=true để on_tick KHÔNG tự gọi lại vô hạn khi lỗi
                 // (vd thiếu quyền Admin); người dùng bấm Tải lại hoặc mở lại tab để thử.
@@ -2018,23 +2045,26 @@ impl App {
                 if since.elapsed().as_secs() > limit {
                     let p = self.pending.unwrap_or("?");
                     self.push_log(format!(
-                        "❌ Backend quá hạn ({p} > {limit}s) — khởi động lại bridge."
+                        "❌ Backend không phản hồi ({p} > {limit}s) — khởi động lại bridge."
                     ));
                     self.toast(
                         ToastKind::Error,
                         "Backend quá hạn",
                         "Đã dừng tiến trình treo và khởi động lại bridge.",
                     );
+                    // Kill cây Python nhưng GIỮ busy/pending: worker sẽ gửi
+                    // __bridge_fail__ cho đúng request này rồi worker_done mới reset,
+                    // tránh race fail cũ rơi vào lệnh mới.
                     kill_backend_tree();
-                    self.busy = false;
-                    self.busy_since = None;
-                    self.pending = None;
-                    self.download_paused = false;
-                    self.cancelling_download = false;
+                    self.busy_since = Some(Instant::now());
                     self.progress = 0.0;
-                    self.detail = "Backend quá hạn — đã khởi động lại.".into();
-                    self.probe_inflight_url = None;
-                    APP_BUSY.store(false, Ordering::Relaxed);
+                    self.detail = "Backend quá hạn — đang khởi động lại bridge...".into();
+                    if self.pending == Some("restore_points") {
+                        self.restore_loaded = true;
+                        self.restore_points.clear();
+                        self.restore_selected = None;
+                        self.restore_error = "Backend quá hạn khi tải điểm khôi phục.".into();
+                    }
                 }
             }
         }
@@ -2045,10 +2075,13 @@ impl App {
             }
         }
         let mut worker_done = false;
+        let mut bridge_failed = false;
         for line in incoming {
             if line == "__DONE__" {
                 worker_done = true;
+                self.backend_ok = true;
             } else if line.starts_with("{\"__bridge_fail__\"") {
+                bridge_failed = true;
                 if self.cancelling_download && self.pending == Some("download_start") {
                     worker_done = true;
                     continue;
@@ -2117,26 +2150,35 @@ impl App {
                 }
             }
             let mut chained = false;
-            if matches!(finished, Some("windows_status")) && self.tab == 2 {
+            if !bridge_failed
+                && matches!(finished, Some("windows_status"))
+                && self.tab == 2
+            {
                 self.start_backend("office_status", json!({}));
                 chained = true;
-            } else if matches!(
-                finished,
-                Some("restore_point") | Some("delete_restore_point")
-            ) && self.tab == 3
+            } else if !bridge_failed
+                && matches!(
+                    finished,
+                    Some("restore_point") | Some("delete_restore_point")
+                )
+                && self.tab == 3
             {
                 if self.start_backend("restore_points", json!({})) {
                     self.restore_loaded = true;
                     chained = true;
                 }
-            } else if self.tab == 3 && !self.restore_loaded && self.restore_error.is_empty() {
+            } else if !bridge_failed
+                && self.tab == 3
+                && !self.restore_loaded
+                && self.restore_error.is_empty()
+            {
                 // Nếu lúc mở tab đang bận (không tải được danh sách) → tự tải lại khi rảnh.
                 // Có restore_error thì KHÔNG tự gọi lại (tránh vòng lặp vô hạn khi thiếu quyền).
                 if self.start_backend("restore_points", json!({})) {
                     self.restore_loaded = true;
                     chained = true;
                 }
-            } else if self.tab == 2 && !self.win_known {
+            } else if !bridge_failed && self.tab == 2 && !self.win_known {
                 // Mở tab 2 lúc đang bận → tự kiểm tra lại khi rảnh.
                 if self.start_backend("windows_status", json!({})) {
                     self.progress = 0.0;
@@ -2175,28 +2217,21 @@ impl App {
                             "Cập nhật",
                             "Script cập nhật không còn tồn tại — thử lại.",
                         );
+                    } else if shell_execute_path("open", Path::new(&script)) {
+                        // ShellExecute xử lý đúng đường dẫn có &/^/( ) thay vì
+                        // cmd /C start dễ bị tách lệnh; chỉ exit khi đã chạy script.
+                        self.save_settings();
+                        std::process::exit(0);
                     } else {
-                        match Command::new("cmd")
-                            .args(["/C", "start", "/min", "", &script])
-                            .creation_flags(0x0800_0000)
-                            .spawn()
-                        {
-                            Ok(_) => {
-                                self.save_settings();
-                                std::process::exit(0);
-                            }
-                            Err(e) => {
-                                self.push_log(format!(
-                                    "❌ Không chạy được script cập nhật: {e}"
-                                ));
-                                self.detail = "Không khởi động lại được để cập nhật.".into();
-                                self.toast(
-                                    ToastKind::Error,
-                                    "Cập nhật",
-                                    format!("Không chạy được script cập nhật: {e}"),
-                                );
-                            }
-                        }
+                        self.push_log(
+                            "❌ Không chạy được script cập nhật (ShellExecute thất bại).",
+                        );
+                        self.detail = "Không khởi động lại được để cập nhật.".into();
+                        self.toast(
+                            ToastKind::Error,
+                            "Cập nhật",
+                            "Không chạy được script cập nhật — thử lại.",
+                        );
                     }
                 }
             }

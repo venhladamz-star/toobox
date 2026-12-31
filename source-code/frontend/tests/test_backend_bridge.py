@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.6", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.7", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -557,6 +557,34 @@ def main():
             mod.verify_package_signature(b"x", "!!!not-base64!!!", b"bad")
             == (False, ""),
         )
+        ok(
+            "_ytdlp_version FileNotFoundError → '' (hỏng, không phải None)",
+            mod._ytdlp_version(
+                {"yt_dlp": str(Path(td) / "missing-ytdlp.exe")},
+                lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()),
+            )
+            == "",
+        )
+        oh_dir = Path(td) / "ohook"
+        (oh_dir / "Office16").mkdir(parents=True)
+        (oh_dir / "Office16" / "sppc.dll").write_bytes(b"MZ" + b"x" * 100)
+        ok(
+            "find_ohook_sppc bỏ qua None/Unknown (allowlist NotSigned/HashMismatch)",
+            mod.find_ohook_sppc([str(oh_dir)], sig_check=lambda _p: None) == ""
+            and mod.find_ohook_sppc([str(oh_dir)], sig_check=lambda _p: "Unknown")
+            == "",
+        )
+        http_bad = False
+        try:
+            mod._validate_remote_url("http://example.com/update.json")
+        except RuntimeError:
+            http_bad = True
+        ok(
+            "_validate_remote_url chặn http ngoài loopback, cho https",
+            http_bad
+            and mod._validate_remote_url("https://example.com/update.json")
+            == "https://example.com/update.json",
+        )
         ddir = Path(td) / "download_apps_keep"
         ddir.mkdir()
         old_file = ddir / "Test.exe"
@@ -1014,7 +1042,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.6"
+            and v["data"]["version"] == "3.1.7"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1127,7 +1155,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.6" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.7" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

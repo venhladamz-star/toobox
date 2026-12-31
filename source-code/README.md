@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.6** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.7** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.6)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.7)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.6-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.7-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -65,7 +65,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.6)
+## Tính năng vận hành (v3.1.7)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -83,7 +83,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.6):**
+- **Giao diện & chuyển động (v3.1.7):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -136,6 +136,17 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
     có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
     version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
+  - **Audit v3.1.7 (vòng 6 — subagent):** sửa watchdog theo inactivity (refresh `busy_since` khi có
+    JSON/progress, kill cây Python nhưng giữ pending chờ `__bridge_fail__` đúng request — không
+    giết oan/race); `backend_ok` tự bật lại khi có response/`__DONE__`; chặn vòng lặp
+    `windows_status`↔`office_status` khi bridge fail; `valid_update_script` canonicalize đúng
+    `%TEMP%\\ToolboxUpdate` + chạy bằng `ShellExecuteW`; Thử lại khi đang đếm ngược chạy ngay
+    (không tạo job trùng); `probe` cài yt-dlp khi thiếu file, phân biệt `None` timeout; FFmpeg
+    `total=None`; Ohook allowlist `NotSigned`/`HashMismatch`; EFI PowerShell `ErrorAction Stop`;
+    rollback exe có cờ `BAK_OK` (cả package/exe-only); chặn redirect HTTPS→HTTP; VNU chỉ HTTPS
+    `*.vnu.edu.vn` (loopback test); `_safe_rel_path` chặn tên thiết bị; cap 200 entry/200MB zip;
+    `reg query` REG_SZ rỗng; `update_url/signer.txt` đọc UTF-8-SIG; `_kill_process_tree` fallback
+    nếu taskkill lỗi; sửa typo VNU; cancel-vs-done/reset restore list/error progress; test bổ sung.
   - **Audit v3.1.6 (vòng 5 — subagent):** ký RSA-SHA256 `checksums.sha256` + `signer.cer` trong
     `Toolbox-update.zip`, verify thumbprint ghim trước khi giải nén; bắt buộc HTTPS cho manifest/
     package/url (chỉ nới HTTP loopback khi test); script updater chỉ `/MIR` rollback khi backup

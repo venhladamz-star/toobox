@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.6"
+APP_VERSION = "3.1.7"
 
 
 class DummyStream(io.StringIO):
@@ -134,9 +134,9 @@ def find_ohook_sppc(office_paths=None, sig_check=None):
                 sig = sig_check(cand)
             except Exception:
                 sig = "Unknown"
-            # Chỉ nhận trạng thái chữ ký invalid tường minh (dll bị thay/modified);
-            # Unknown/UnknownError (PowerShell lỗi/timeout) không được coi là Ohook.
-            if sig not in ("Valid", "Unknown", "UnknownError", ""):
+            # Allowlist tường minh: chỉ dll bị thay/không ký mới là Ohook;
+            # None/Unknown/UnknownError/status lạ → bỏ qua, không báo kích hoạt giả.
+            if sig in ("NotSigned", "HashMismatch"):
                 return cand
     return ""
 
@@ -396,9 +396,32 @@ class AppSourceError(Exception):
     """Không tìm được link tải chính thức — log lý do rồi bỏ qua app này."""
 
 
+class _NoHttpsDowngrade(urllib.request.HTTPRedirectHandler):
+    """Chặn redirect HTTPS → HTTP (trừ loopback khi test/dev)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        newurl = urllib.parse.urljoin(req.full_url, newurl)
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        host = (new.hostname or "").lower()
+        if (
+            old.scheme == "https"
+            and new.scheme != "https"
+            and host not in ("127.0.0.1", "localhost", "::1")
+        ):
+            raise urllib.error.URLError(
+                "Chặn redirect HTTPS → HTTP không an toàn: %s" % newurl
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_url(req, timeout=60):
+    return urllib.request.build_opener(_NoHttpsDowngrade()).open(req, timeout=timeout)
+
+
 def _http_get_text(url, headers=None):
     req = urllib.request.Request(url, headers=headers or {"User-Agent": BROWSER_UA})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with _open_url(req, timeout=30) as resp:
         return resp.read().decode("utf-8", "replace")
 
 
@@ -484,7 +507,7 @@ def _fetch_to_file(url, headers, dest, on_chunk=None, timeout=60):
     n = 0
     total = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _open_url(req, timeout=timeout) as resp:
             raw = resp.headers.get("Content-Length")
             total = int(raw) if raw and raw.isdigit() else None
             with open(tmp, "wb") as f:
@@ -753,6 +776,8 @@ def _ytdlp_version(paths, run):
     """
     try:
         p = run([paths["yt_dlp"], "--version"], timeout=30)
+    except FileNotFoundError:
+        return ""
     except Exception:
         return None
     if getattr(p, "returncode", 1) != 0:
@@ -821,6 +846,12 @@ def ensure_ytdlp(paths, log=None, run=None, fetch=None):
             )
             return "failed"
         ver = _ytdlp_version(paths, run)
+        if ver is None:
+            _log(
+                "⚠️ Đã tải yt-dlp nhưng kiểm tra --version quá hạn — dùng bản vừa tải.\n",
+                "warn",
+            )
+            return "installed" if not exists else "repaired"
         if not ver:
             _log("✗ yt-dlp.exe vẫn không chạy được sau khi tải lại.\n", "danger")
             return "failed"
@@ -1941,12 +1972,12 @@ def _reg_query_value(path, name, runner=None):
             return {"exists": None, "error": "timeout"}
         return {"exists": False}
     for line in (out or "").splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[1].upper().startswith("REG_"):
+        m = re.match(r"^\s*(.+?)\s+(REG_[A-Z_]+)(?:\s+(.*))?$", line)
+        if m:
             return {
                 "exists": True,
-                "type": parts[1].upper(),
-                "value": " ".join(parts[2:]),
+                "type": m.group(2).upper(),
+                "value": (m.group(3) or "").strip(),
             }
     return {"exists": False}
 
@@ -2245,7 +2276,7 @@ def list_efi_partitions(runner=None, sysdrive=None):
     if not re.fullmatch(r"[A-Z]", sysdrive):
         sysdrive = "C"
     script = (
-        "Get-Partition -ErrorAction SilentlyContinue | Where-Object { "
+        "$ErrorActionPreference='Stop'; Get-Partition -ErrorAction Stop | Where-Object { "
         "$_.DriveLetter -and $_.DriveLetter -ne '%s' -and ( "
         "$_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' -or "
         "$_.GptType -eq '{de94bba4-06d1-4d40-a16a-bfd50179d6ac}' -or "
@@ -2716,7 +2747,7 @@ def _ffmpeg_remote_etag(timeout=10):
         method="HEAD",
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout=timeout) as resp:
         return (resp.headers.get("ETag") or "").strip()
 
 
@@ -2837,7 +2868,7 @@ def download_ffmpeg_auto_redirect(app, paths):
                 app._log_to_dl_console(
                     f"  📦 Kích thước: {st['total_mb']:.1f} MB — Bắt đầu tải...\n", "n"
                 )
-            if total > 0:
+            if total:
                 pct = int(st["dl"] / total * 100)
                 if pct >= st["last_pct"] + 10:
                     st["last_pct"] = pct
@@ -4323,7 +4354,7 @@ def vnu_format_report(classes):
             )
     if classes:
         lines.append("")
-        lines.append("LỚI ĐÃ CHỌN")
+        lines.append("LỚP ĐÃ CHỌN")
         for r in classes:
             lines.append(
                 "  %-14s %-10s %-30s %3gTC  %-16s %s"
@@ -4462,15 +4493,17 @@ def _kill_process_tree(proc):
         return
     pid = getattr(proc, "pid", None)
     try:
+        killed = False
         if os.name == "nt" and pid:
-            subprocess.run(
+            r = subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
                 creationflags=_bridge_no_window(),
             )
-        else:
+            killed = r.returncode == 0
+        if not killed:
             proc.kill()
     except Exception:
         try:
@@ -4839,7 +4872,16 @@ def _bridge_vnu_login(a, emit):
     pw = str(a.get("pw", ""))
     try:
         _u = urllib.parse.urlparse(url)
-        _url_ok = _u.scheme in ("http", "https") and bool(_u.netloc)
+        _host = (_u.hostname or "").lower()
+        _vnu_https = _u.scheme == "https" and (
+            _host == "vnu.edu.vn" or _host.endswith(".vnu.edu.vn")
+        )
+        _loop_http = _u.scheme == "http" and _host in (
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        )
+        _url_ok = bool(_u.netloc) and (_vnu_https or _loop_http)
     except Exception:
         _url_ok = False
     if not _url_ok:
@@ -4847,7 +4889,7 @@ def _bridge_vnu_login(a, emit):
             {
                 "event": "done",
                 "ok": False,
-                "error": "URL đăng nhập phải là http/https hợp lệ",
+                "error": "URL đăng nhập phải là HTTPS thuộc vnu.edu.vn (http/https hợp lệ)",
             }
         )
         return
@@ -5018,7 +5060,7 @@ def _update_manifest_url(a=None):
     if not url:
         cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "update_url.txt")
         try:
-            with open(cfg, "r", encoding="utf-8") as f:
+            with open(cfg, "r", encoding="utf-8-sig") as f:
                 url = f.read().strip()
         except Exception:
             url = ""
@@ -5038,7 +5080,7 @@ def _update_signer():
             os.path.dirname(os.path.abspath(__file__)), "update_signer.txt"
         )
         try:
-            with open(cfg, "r", encoding="utf-8") as f:
+            with open(cfg, "r", encoding="utf-8-sig") as f:
                 thumb = f.read().strip()
         except Exception:
             thumb = ""
@@ -5200,7 +5242,7 @@ def check_update(manifest_url=None, current_version=None, timeout=10):
     if "api.github.com" in manifest_url.lower():
         headers["Accept"] = "application/vnd.github+json"
     req = urllib.request.Request(manifest_url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with _open_url(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8", "replace"))
     if not isinstance(data, dict):
         raise RuntimeError("Dữ liệu cập nhật không hợp lệ.")
@@ -5254,9 +5296,13 @@ def _safe_rel_path(name):
     parts = [p for p in norm.split("/") if p not in ("", ".")]
     if not parts:
         return ""
+    reserved = {"CON", "PRN", "AUX", "NUL"}
     for p in parts:
-        # Chặn '..', Windows trailing dot/space, ổ đĩa/ADS (':').
+        # Chặn '..', Windows trailing dot/space, ổ đĩa/ADS (':'), tên thiết bị.
         if p == ".." or p.endswith((".", " ")) or ":" in p or "\x00" in p:
+            return ""
+        base = p.split(".", 1)[0].upper()
+        if base in reserved or re.fullmatch(r"(COM|LPT)[1-9]", base):
             return ""
     return "/".join(parts)
 
@@ -5283,6 +5329,15 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
     except Exception as exc:
         raise RuntimeError("Gói cập nhật không phải ZIP hợp lệ: %s" % exc)
     with zf:
+        infos = zf.infolist()
+        if len(infos) > 200:
+            raise RuntimeError("Gói cập nhật có quá nhiều file (%d)." % len(infos))
+        total_unpacked = sum(i.file_size for i in infos if not i.is_dir())
+        if total_unpacked > 200 * 1024 * 1024:
+            raise RuntimeError(
+                "Gói cập nhật giải nén quá lớn (%.1f MB)."
+                % (total_unpacked / 1024 / 1024)
+            )
         names = [n for n in zf.namelist() if not n.endswith("/")]
         for required in (
             "checksums.sha256",
@@ -5407,12 +5462,14 @@ def stage_update(manifest, pid=None):
         lines += [
             "set SRC_BACKUP_OK=0",
             "set SRC_HAD_OLD=0",
+            "set BAK_OK=0",
             # Xoá .bak cũ trước khi backup: nếu copy backup lỗi thì rollback
             # không được phép khôi phục nhầm bản .bak từ lần cập nhật trước.
             'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
             'if not exist "%s" goto no_bak_exe' % target,
             'copy /Y "%s" "%s.bak" >nul' % (target, target),
             "if errorlevel 1 goto rollback",
+            "set BAK_OK=1",
             ":no_bak_exe",
         ]
         if have_src:
@@ -5455,9 +5512,11 @@ def stage_update(manifest, pid=None):
         # Tự xoá script kiểu `(goto)` để cmd không báo "batch file cannot be found"
         # (del "%~f0" rồi còn dòng sau làm cmd trả mã 1).
         lines += ['(goto) 2>nul & del "%~f0" >nul 2>&1', ":rollback"]
-        lines.append(
-            'if exist "%s.bak" copy /Y "%s.bak" "%s" >nul' % (target, target, target)
-        )
+        lines += [
+            'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
+            % (target, target, target),
+            'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
+        ]
         if have_src:
             lines += [
                 # Chỉ /MIR khi backup đã hoàn tất; backup lỗi giữa chừng thì
@@ -5517,10 +5576,12 @@ def stage_update(manifest, pid=None):
     if wait_block:
         lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
     lines += [
+        "set BAK_OK=0",
         'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'if not exist "%s" goto no_bak_exe' % target,
         'copy /Y "%s" "%s.bak" >nul' % (target, target),
         "if errorlevel 1 goto rollback",
+        "set BAK_OK=1",
         ":no_bak_exe",
         'move /Y "%s" "%s" >nul' % (tmp_exe, target),
         "if errorlevel 1 goto rollback",
@@ -5537,7 +5598,9 @@ def stage_update(manifest, pid=None):
         'del /Q "%s" 2>nul' % tmp_exe,
         '(goto) 2>nul & del "%~f0" >nul 2>&1',
         ":rollback",
-        'if exist "%s.bak" copy /Y "%s.bak" "%s" >nul' % (target, target, target),
+        'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
+        % (target, target, target),
+        'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'start "" "%s"' % target,
         '(goto) 2>nul & del "%~f0" >nul 2>&1',
@@ -5804,7 +5867,10 @@ def bridge_handle(req):
         try:
             # Chỉ cài/cập nhật yt-dlp khi thiếu hoặc hỏng ("" = hỏng);
             # None = timeout/không kết luận được → dùng bản hiện tại, không cài lại.
-            if _ytdlp_version(paths, _ytdlp_run) == "":
+            if (
+                not os.path.exists(paths["yt_dlp"])
+                or _ytdlp_version(paths, _ytdlp_run) == ""
+            ):
                 ensure_ytdlp(paths)
             info = probe_video_info(
                 url, paths["yt_dlp"], timeout=int(a.get("timeout", 60))

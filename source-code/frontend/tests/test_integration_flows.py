@@ -1048,6 +1048,7 @@ def test_update(mod):
                 and "source-code" in script_pkg
                 and "SRC_BACKUP_OK" in script_pkg
                 and "SRC_HAD_OLD" in script_pkg
+                and "BAK_OK" in script_pkg
                 and "(goto) 2>nul" in script_pkg
                 and staged_src.is_file()
                 and staged_src.read_bytes() == src_in,
@@ -1408,7 +1409,7 @@ def test_wrappers(mod):
         mod.vnu_auto_login = fake_ok
         ev = []
         mod._bridge_vnu_login(
-            {"url": "http://local/login", "user": "sv001", "pw": "secret"}, ev.append
+            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "secret"}, ev.append
         )
         ok(
             "_bridge_vnu_login logged_in",
@@ -1426,7 +1427,7 @@ def test_wrappers(mod):
         mod.vnu_auto_login = fake_bad
         ev2 = []
         mod._bridge_vnu_login(
-            {"url": "http://local/login", "user": "sv001", "pw": "wrong"}, ev2.append
+            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "wrong"}, ev2.append
         )
         ok(
             "_bridge_vnu_login bad_credentials",
@@ -1440,7 +1441,7 @@ def test_wrappers(mod):
 
     ev3 = []
     mod._bridge_vnu_login(
-        {"url": "http://local/login", "user": "", "pw": ""}, ev3.append
+        {"url": "http://127.0.0.1/login", "user": "", "pw": ""}, ev3.append
     )
     ok(
         "_bridge_vnu_login thiếu tài khoản",
