@@ -1,22 +1,23 @@
-# Toolbox v3.2.0
+# Toolbox v3.2.1
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.2.0`:
+Vào mục **Releases** → bản mới nhất `v3.2.1`:
 
 - `Toolbox.exe` — **chỉ cần 1 file này là chạy được**. Exe đã nhúng sẵn backend Python + runtime Python; lần đầu chạy tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code` (các tool nặng ffmpeg/deno/yt-dlp/aria2c tự tải khi cần). Tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode.
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source (checksums.sha256 được ký RSA-SHA256 + signer.cer).
-- `Toolbox-v3.2.0-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c).
+- `Toolbox-v3.2.1-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c).
 
-## Có gì ở v3.2.0
+## Có gì ở v3.2.1 (audit vòng 11 — 4 subagent)
 
-- **Exe đơn lẻ:** `build_bundle.py` + `build.rs` nén `toolbox_backend.py` + `runtime/python` nhúng vào `Toolbox.exe` (~47 MB). Chạy exe đơn lẻ ở bất kỳ đâu → lần đầu tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code` bằng `tar.exe`, có `bundle_version.txt` để tự làm mới sau auto-update. Bản portable (có `source-code` cạnh exe) vẫn dùng layout cũ, không giải nén thêm.
-- **Gỡ toàn bộ animation/chuyển động:** bỏ crate `iced_anim`; nút, sidebar, chuyển tab, toast, bảng lệnh Ctrl+K, skeleton đều tức thì/tĩnh; bỏ công tắc "Giảm chuyển động".
-- **Updater:** dùng `TOOLBOX_EXE_PATH` để thay đúng exe đang chạy (kể cả exe đơn lẻ nằm ngoài `%LOCALAPPDATA%\Toolbox`); cập nhật đúng thư mục source-code đang hoạt động (portable hoặc exe đơn lẻ).
-- **Sửa lỗi nặng (audit vòng 10):** rollback updater có cờ `SRC_APPLIED` (không xoá nhầm `source-code`); work area multi-monitor mixed-DPI (`EnumDisplayMonitors` + DPI từng màn hình); `_reg_query_value` rc=0 lạ → `exists=None`; VNU nhận `chrome-error`/`edge-error`, thu hẹp pattern lỗi đăng nhập; chỉ dọn đúng thư mục `ToolboxUpdate-*` của lượt lỗi; reset progress khi tải lỗi/huỷ; palette "Kiểm tra lại" kiểm cả Office; resume bỏ qua PID đã thoát; ghi đè 0 byte mật khẩu VNU.
+- **Exe đơn lẻ:** giải nén bằng `current_dir` + đối số ASCII tương đối (hết lỗi `tar` khi đường dẫn có dấu/Unicode); giải nén vào thư mục staging, verify SHA-256 của `toolbox_backend.py` + `runtime/python/python.exe` nhúng và từ chối reparse point trước khi thay thế (fail-closed); `bundle_version.txt` ghi cuối bundle; resolver Python/script thống nhất, bỏ fallback `python` theo PATH.
+- **Updater:** backup `source-code` loại trừ `Toolbox Downloads`/`important_library`/`logs`/settings/queue/history; rollback dùng `/E` (không `/MIR`) kiểm errorlevel và giữ `source-code.bak` nếu restore lỗi; chỉ xoá backup khi thành công.
+- **Backend:** thêm pattern `sai mật khẩu` cho VNU (không báo nhầm captcha/validation).
+- **Frontend:** đọc file thả UTF-16 LE/BE có BOM (Notepad "Unicode"); dọn code thừa sau khi gỡ animation (`pulse`/`tt`).
+- **Docs:** sửa literal `\n` trong README, ghi rõ cần `runtime/python` khi build lại từ mã nguồn, bỏ tài liệu "giảm chuyển động"/"Giao diện & chuyển động".
 - Test: **109** backend-bridge + **81** integration + **11** Rust unit = **201 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
@@ -30,7 +31,7 @@ Vào mục **Releases** → bản mới nhất `v3.2.0`:
     └── frontend/ (Rust/iced + tests + build_bundle.py + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.0-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.1-full.zip` ở Releases.
 
 ## Build lại
 

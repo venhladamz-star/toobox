@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.2.0)
+# Toolbox Rust UI — Design contract (v3.2.1)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -83,7 +83,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.2.0)
+## Tải file & phản hồi (v3.2.1)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).

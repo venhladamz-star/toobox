@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.0";
+const APP_VERSION: &str = "3.2.1";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -1372,8 +1372,8 @@ impl App {
                 return;
             }
         }
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
+        let text = match std::fs::read(&path) {
+            Ok(bytes) => decode_text_file(&bytes),
             Err(e) => {
                 self.push_log(format!("❌ Không đọc được file đã thả: {e}"));
                 self.toast(ToastKind::Error, "Thả file", format!("Không đọc được file: {e}"));
@@ -3318,9 +3318,8 @@ impl App {
 
     // Skeleton tĩnh khi backend còn khởi động (boot_ready = false).
     fn skeleton_view(&self) -> Element<'_, Message> {
-        let pulse = 0.35_f32;
         let base = pal().card_hi;
-        let hi = mix(base, pal().border_strong, 0.10 + 0.30 * pulse);
+        let hi = mix(base, pal().border_strong, 0.205);
         let bar = |w: Length, h: f32, c: Color| -> Element<'static, Message> {
             container(space::horizontal())
                 .width(w)
@@ -3639,25 +3638,23 @@ impl App {
     fn toast_layer(&self) -> Element<'_, Message> {
         let mut items: Vec<Element<'_, Message>> = Vec::new();
         for t in self.toasts.iter() {
-            let tt = 1.0_f32;
             let (icon, kc) = match t.kind {
                 ToastKind::Success => ("✓", pal().success),
                 ToastKind::Warn => ("!", pal().warn),
                 ToastKind::Error => ("✕", pal().danger),
                 ToastKind::Info => ("i", pal().accent),
             };
-            let bg = mix(pal().bg_bottom, pal().card, tt);
-            let fg = mix(pal().bg_bottom, pal().text, tt);
-            let muted = mix(pal().bg_bottom, pal().muted, tt);
-            let border_col = with_alpha(kc, 0.55 * tt);
-            let icon_bg = with_alpha(kc, tt);
+            let bg = pal().card;
+            let fg = pal().text;
+            let muted = pal().muted;
+            let border_col = with_alpha(kc, 0.55);
+            let icon_bg = kc;
             // Nền badge là màu trạng thái (sáng ở dark theme) → chữ tối; light theme → trắng.
-            let icon_fg_full = if DARK_MODE.load(Ordering::Relaxed) {
+            let icon_fg = if DARK_MODE.load(Ordering::Relaxed) {
                 pal().bg_bottom
             } else {
                 Color::WHITE
             };
-            let icon_fg = mix(pal().bg_bottom, icon_fg_full, tt);
             let action_btn: Element<'_, Message> = match t.action.as_ref() {
                 Some((label, _)) => btn_small_secondary(*label, Message::ToastAction(t.id)),
                 None => space::horizontal().width(0).into(),
@@ -3704,7 +3701,7 @@ impl App {
                     radius: 12.0.into(),
                 },
                 shadow: Shadow {
-                    color: with_alpha(Color::BLACK, 0.20 * tt),
+                    color: with_alpha(Color::BLACK, 0.20),
                     offset: Vector::new(0.0, 6.0),
                     blur_radius: 18.0,
                 },
@@ -4961,40 +4958,33 @@ struct BridgeProc {
 }
 
 fn bundled_python() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent();
-        while let Some(d) = dir {
-            for cand in [
-                d.join("runtime").join("python").join("python.exe"),
-                d.join("source-code")
-                    .join("runtime")
-                    .join("python")
-                    .join("python.exe"),
-            ] {
-                if cand.exists() {
-                    return Some(cand);
-                }
-            }
-            dir = d.parent();
+    // Cùng một resolver với backend_script: Python luôn nằm cạnh script được chọn.
+    if let Some(script) = find_relative_backend(true) {
+        let py = script
+            .parent()
+            .map(|d| d.join("runtime").join("python").join("python.exe"))
+            .filter(|p| p.is_file());
+        if py.is_some() {
+            return py;
         }
     }
-    let standalone = standalone_source_dir()
-        .join("runtime")
-        .join("python")
-        .join("python.exe");
-    if standalone.is_file() {
-        return Some(standalone);
+    let dir = standalone_source_dir();
+    if standalone_ready(&dir) {
+        return Some(dir.join("runtime").join("python").join("python.exe"));
     }
     None
 }
 
 fn spawn_bridge_proc() -> Result<BridgeProc, String> {
-    let py = std::env::var("TOOLBOX_PYTHON")
+    let py = match std::env::var("TOOLBOX_PYTHON")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
         .or_else(bundled_python)
-        .unwrap_or_else(|| PathBuf::from("python"));
+    {
+        Some(p) => p,
+        None => return Err("Không tìm thấy Python backend (runtime/python/python.exe)".to_string()),
+    };
     let script = backend_script();
     let mut cmd = Command::new(&py);
     cmd.args(["-B", "-X", "utf8", &script, "--bridge"])
@@ -5951,6 +5941,26 @@ fn is_transient_download_error(raw: &str) -> bool {
     true
 }
 
+/// Đọc file text: nhận UTF-8 (có/không BOM) và UTF-16 LE/BE có BOM (Notepad "Unicode").
+fn decode_text_file(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 fn extract_urls_from_text(text: &str) -> Vec<String> {
     const MAX_URLS: usize = 100;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -6755,15 +6765,49 @@ fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
     None
 }
 
+fn not_reparse(md: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        md.file_attributes() & 0x400 == 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = md;
+        true
+    }
+}
+
 fn standalone_ready(dir: &std::path::Path) -> bool {
-    let ver = std::fs::read_to_string(dir.join("bundle_version.txt")).unwrap_or_default();
-    ver.trim() == APP_VERSION
-        && dir.join(BACKEND_FILE).is_file()
-        && dir.join("runtime").join("python").join("python.exe").is_file()
+    let backend = dir.join(BACKEND_FILE);
+    let py = dir.join("runtime").join("python").join("python.exe");
+    let ver = dir.join("bundle_version.txt");
+    for p in [dir, &backend, &py, &ver] {
+        let Ok(md) = std::fs::symlink_metadata(p) else {
+            return false;
+        };
+        if !not_reparse(&md) {
+            return false;
+        }
+    }
+    let ver_ok = std::fs::read_to_string(&ver)
+        .map(|v| v.trim() == APP_VERSION)
+        .unwrap_or(false);
+    if !ver_ok {
+        return false;
+    }
+    let backend_ok = std::fs::read(&backend)
+        .map(|b| sha256_hex(&b) == env!("TOOLBOX_BUNDLE_BACKEND_SHA256"))
+        .unwrap_or(false);
+    let py_ok = std::fs::read(&py)
+        .map(|b| sha256_hex(&b) == env!("TOOLBOX_BUNDLE_PYTHON_SHA256"))
+        .unwrap_or(false);
+    backend_ok && py_ok
 }
 
 /// Exe đơn lẻ: lần đầu (hoặc sau auto-update) giải nén backend + runtime Python
 /// đã nhúng vào %LOCALAPPDATA%\Toolbox\source-code bằng tar.exe của Windows.
+/// Giải nén vào thư mục staging, verify hash, rồi mới thay thế bản cũ (fail-closed).
 fn ensure_standalone_backend() {
     if find_relative_backend(true).is_some() {
         return;
@@ -6772,42 +6816,57 @@ fn ensure_standalone_backend() {
     if standalone_ready(&dir) {
         return;
     }
-    if std::fs::create_dir_all(&dir).is_err() {
+    let Some(parent) = dir.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
         return;
     }
-    let zip_path = dir.join("backend_bundle.zip");
-    if std::fs::write(&zip_path, BACKEND_BUNDLE).is_err() {
+    let staging = parent.join(format!("staging-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    if std::fs::create_dir_all(&staging).is_err() {
         return;
     }
-    let _ = std::fs::remove_dir_all(dir.join("runtime"));
-    let _ = std::fs::remove_file(dir.join(BACKEND_FILE));
-    let _ = std::fs::remove_file(dir.join("bundle_version.txt"));
+    let zip_name = "backend_bundle.zip";
+    if std::fs::write(staging.join(zip_name), BACKEND_BUNDLE).is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return;
+    }
     let sys_tar = std::env::var_os("SystemRoot")
         .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
         .filter(|p| p.is_file());
     let tar = sys_tar
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "tar".to_string());
-    let _ = Command::new(&tar)
-        .arg("-xf")
-        .arg(&zip_path)
-        .arg("-C")
-        .arg(&dir)
+    // current_dir + đối số ASCII tương đối: tránh lỗi ANSI khi đường dẫn có dấu/Unicode.
+    let ok = Command::new(&tar)
+        .args(["-xf", zip_name])
+        .current_dir(&staging)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .status();
-    let _ = std::fs::remove_file(&zip_path);
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(staging.join(zip_name));
+    if !ok || !standalone_ready(&staging) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if std::fs::rename(&staging, &dir).is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
 }
 
 fn backend_script() -> String {
     if let Some(p) = find_relative_backend(true) {
         return p.to_string_lossy().into_owned();
     }
-    let standalone = standalone_source_dir().join(BACKEND_FILE);
-    if standalone.is_file() {
-        return standalone.to_string_lossy().into_owned();
+    let standalone_dir = standalone_source_dir();
+    if standalone_ready(&standalone_dir) {
+        return standalone_dir.join(BACKEND_FILE).to_string_lossy().into_owned();
     }
     if let Some(p) = find_relative_backend(false) {
         return p.to_string_lossy().into_owned();

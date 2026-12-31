@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.2.1"
 
 
 class DummyStream(io.StringIO):
@@ -3493,6 +3493,7 @@ _VNU_BROWSER_CANDIDATES = [
 ]
 _VNU_ERR_PATTERNS = [
     r"sai tên truy cập[^.\n]*",
+    r"sai mật khẩu[^.\n]*",
     r"mật khẩu[^.\n]*không đúng[^.\n]*",
     r"tài khoản[^.\n]*không tồn tại[^.\n]*",
     r"đăng nhập không đúng[^.\n]*",
@@ -3817,7 +3818,7 @@ def _vnu_state_script():
         "for(var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);"
         "if(el&&el.innerText&&el.innerText.trim()){err=el.innerText.trim();break;}}"
         "if(!err&&body){"
-        "var m=body.match(/[^.\\n]*(sai tên truy cập|mật khẩu[^.\\n]*không đúng|"
+        "var m=body.match(/[^.\\n]*(sai tên truy cập|sai mật khẩu|mật khẩu[^.\\n]*không đúng|"
         "tài khoản[^.\\n]*không tồn tại|đăng nhập không đúng)[^.\\n]*/i);"
         "if(m){err=m[0].trim();}}"
         "var low=body.toLowerCase();"
@@ -5669,12 +5670,28 @@ def stage_update(manifest, pid=None, upd_dir=None):
             ":no_bak_exe",
         ]
         if have_src:
+            # Không backup dữ liệu người dùng/tools nặng: chỉ backup phần mã nguồn
+            # mà gói cập nhật có thể ghi đè; rollback dùng /E nên không xoá dữ liệu khác.
+            xd = " ".join(
+                '"%s"' % os.path.join(src_dst, d)
+                for d in ("Toolbox Downloads", "important_library", "logs")
+            )
+            xf = " ".join(
+                '"%s"' % f
+                for f in (
+                    "settings.json",
+                    "queue.json",
+                    "history.json",
+                    "ui_theme.txt",
+                    "toolbox.log",
+                )
+            )
             lines += [
                 'if not exist "%s" goto no_bak_src' % src_dst,
                 "set SRC_HAD_OLD=1",
                 'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
-                'robocopy "%s" "%s" /E /NFL /NDL /NJH /NJS /NP >nul'
-                % (src_dst, src_bak),
+                'robocopy "%s" "%s" /E /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
+                % (src_dst, src_bak, xd, xf),
                 "if errorlevel 8 goto rollback",
                 "set SRC_BACKUP_OK=1",
                 ":no_bak_src",
@@ -5720,13 +5737,21 @@ def stage_update(manifest, pid=None, upd_dir=None):
         if have_src:
             lines += [
                 # Chỉ khôi phục / xoá source-code khi script ĐÃ thực sự bắt đầu
-                # ghi đè (SRC_APPLIED=1). Lỗi trước bước đó (vd copy exe lỗi)
-                # không được đụng tới bản cài lành.
-                'if "%%SRC_APPLIED%%"=="1" if "%%SRC_BACKUP_OK%%"=="1" robocopy "%s" "%s" /MIR /NFL /NDL /NJH /NJS /NP >nul'
-                % (src_bak, src_dst),
-                'if "%%SRC_APPLIED%%"=="1" if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
+                # ghi đè (SRC_APPLIED=1). Restore lỗi thì GIỮ source-code.bak
+                # để người dùng còn bản lành; dùng /E (không /MIR) để không xoá
+                # dữ liệu phát sinh (downloads/settings/tools).
+                'if not "%%SRC_APPLIED%%"=="1" goto rb_keep_bak',
+                'if "%%SRC_BACKUP_OK%%"=="1" goto rb_restore_src',
+                'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
                 % (src_dst, src_dst),
+                "goto rb_clean_bak",
+                ":rb_restore_src",
+                'robocopy "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
+                % (src_bak, src_dst),
+                "if errorlevel 8 goto rb_keep_bak",
+                ":rb_clean_bak",
                 'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
+                ":rb_keep_bak",
             ]
         lines += cleanup_lines
         lines += [

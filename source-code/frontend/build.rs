@@ -21,6 +21,7 @@ fn main() {
             py.display()
         );
     }
+    let meta_path = Path::new(&out_dir).join("backend_bundle.meta");
     let script = Path::new(&manifest).join("build_bundle.py");
     let status = Command::new(&py)
         .arg("-B")
@@ -30,11 +31,27 @@ fn main() {
         .arg(&src_dir)
         .arg(&bundle_zip)
         .arg(&version)
+        .arg(&meta_path)
         .status()
         .expect("khong chay duoc python de tao backend_bundle.zip");
     if !status.success() {
         panic!("build_bundle.py that bai: {status}");
     }
+    let meta = std::fs::read_to_string(&meta_path).expect("doc backend_bundle.meta");
+    let mut backend_sha = String::new();
+    let mut python_sha = String::new();
+    for line in meta.lines() {
+        if let Some(v) = line.strip_prefix("backend=") {
+            backend_sha = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("python=") {
+            python_sha = v.trim().to_string();
+        }
+    }
+    if backend_sha.len() != 64 || python_sha.len() != 64 {
+        panic!("backend_bundle.meta thieu hash");
+    }
+    println!("cargo:rustc-env=TOOLBOX_BUNDLE_BACKEND_SHA256={backend_sha}");
+    println!("cargo:rustc-env=TOOLBOX_BUNDLE_PYTHON_SHA256={python_sha}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
