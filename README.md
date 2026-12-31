@@ -1,24 +1,23 @@
-# Toolbox v3.1.7
+# Toolbox v3.1.8
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.1.7`:
+Vào mục **Releases** → bản mới nhất `v3.1.8`:
 
 - `Toolbox.exe` — app chính (tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode).
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source (checksums.sha256 được ký RSA-SHA256 + signer.cer).
-- `Toolbox-v3.1.7-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
+- `Toolbox-v3.1.8-full.zip` — bản đầy đủ: `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library`, mã nguồn). Giải nén rồi chạy `Toolbox.exe`.
 - `RevoUninstallerPro-5.5.4-x64-Setup.exe` — bộ cài Revo Uninstaller Pro (giữ nguyên như cũ).
 
-## Có gì ở v3.1.7 (audit vòng 6 — 4 subagent)
+## Có gì ở v3.1.8 (audit vòng 7 — 4 subagent)
 
-- **Watchdog/bridge:** watchdog theo inactivity (refresh `busy_since` khi có JSON/progress), kill cây Python nhưng giữ `busy`/`pending` chờ `__bridge_fail__` đúng request (không giết oan/race); `backend_ok` tự bật lại khi có response/`__DONE__`; chặn vòng lặp `windows_status`↔`office_status` khi bridge fail.
-- **Updater:** `valid_update_script` canonicalize đúng `%TEMP%\ToolboxUpdate` + chạy bằng `ShellExecuteW` (an toàn với `&`/`^`/`()`); rollback exe có cờ `BAK_OK` (cả package/exe-only); script có `SRC_BACKUP_OK`/`SRC_HAD_OLD`; `(goto)` self-delete.
-- **Backend:** `probe` cài yt-dlp khi thiếu file, phân biệt `None` timeout; `_ytdlp_version` FileNotFoundError → hỏng; FFmpeg `total=None`; Ohook allowlist `NotSigned`/`HashMismatch`; EFI PowerShell `ErrorAction Stop`; chặn redirect HTTPS→HTTP; VNU chỉ HTTPS `*.vnu.edu.vn` (loopback test); `_safe_rel_path` chặn tên thiết bị; cap 200 entry/200MB zip; `reg query` REG_SZ rỗng; config UTF-8-SIG; `_kill_process_tree` fallback nếu taskkill lỗi; sửa typo VNU.
-- **Frontend:** Thử lại khi đang đếm ngược chạy ngay (không tạo job trùng); cancel-vs-done; reset restore list/error progress; `progress/detail` reset khi bridge fail; tab2 retry có guard; docs/comment/version khớp.
-- Test: **97** backend-bridge + **81** integration + **9** Rust unit = **187 PASS**; build 0 lỗi/0 warning.
+- **Watchdog/updater:** timeout map đủ dài cho tác vụ nặng (run/undo tweaks/tweak_action 1800s, wu_clean 900s, restore 240–300s, probe 300s, vnu_login 450s…); thư mục update random `ToolboxUpdate-*`, backend trả `script_sha256`; frontend băm SHA-256 kiểm tra lại script + canonicalize trong TEMP/TMP trước `ShellExecuteW`; `kill_backend_tree` chỉ xoá PID khi taskkill thành công + fallback sau 2 lần.
+- **Frontend:** `is_probable_url` so prefix ASCII theo byte (hết panic Unicode KELVIN SIGN); VNU mở URL chỉ HTTPS `*.vnu.edu.vn`; reset progress khi restore lỗi.
+- **Backend:** VNU chỉ HTTPS `*.vnu.edu.vn` cho login/open_url/redirect (loopback chỉ khi cờ test), `_VnuWS` chỉ ws loopback đúng port + kiểm `Sec-WebSocket-Accept`; `_ytdlp_version` OSError→hỏng, TimeoutExpired→None; `_safe_rel_path` chặn `CON .txt`/`CONIN$`/`CONOUT$`/`COM¹`/ký tự cấm; EVKey giải nén từng entry có cap 200 file/200MB.
+- Test: **100** backend-bridge + **81** integration + **10** Rust unit = **191 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
 
@@ -32,7 +31,7 @@ Vào mục **Releases** → bản mới nhất `v3.1.7`:
     └── frontend/ (Rust/iced + tests + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.7-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.1.8-full.zip` ở Releases.
 
 ## Build lại
 

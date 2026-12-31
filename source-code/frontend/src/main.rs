@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.7";
+const APP_VERSION: &str = "3.1.8";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -247,7 +247,83 @@ const MAX_DOWNLOAD_RETRIES: u8 = 2;
 const DL_NOTES_COUNT: usize = 9;
 
 // Chỉ chấp nhận script cập nhật thật nằm trong %TEMP%\ToolboxUpdate\apply_update.cmd.
-fn valid_update_script(path: &str) -> bool {
+fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[4 * i],
+                chunk[4 * i + 1],
+                chunk[4 * i + 2],
+                chunk[4 * i + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
+fn valid_update_script(path: &str, expected_sha: &str) -> bool {
     let Ok(real) = std::fs::canonicalize(Path::new(path)) else {
         return false;
     };
@@ -258,11 +334,42 @@ fn valid_update_script(path: &str) -> bool {
         .file_name()
         .map(|n| n.to_string_lossy().eq_ignore_ascii_case("apply_update.cmd"))
         .unwrap_or(false);
-    let expected_dir = std::env::temp_dir().join("ToolboxUpdate");
-    let Ok(expected_real) = std::fs::canonicalize(expected_dir) else {
+    if !name_ok {
+        return false;
+    }
+    let parent_ok = real
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().starts_with("ToolboxUpdate-"))
+        .unwrap_or(false);
+    if !parent_ok {
+        return false;
+    }
+    // Chấp nhận temp_dir/TEMP/TMP (Windows ưu tiên khác nhau giữa Rust/Python).
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for cand in [
+        Some(std::env::temp_dir()),
+        std::env::var_os("TEMP").map(PathBuf::from),
+        std::env::var_os("TMP").map(PathBuf::from),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(c) = std::fs::canonicalize(cand) {
+            roots.push(c);
+        }
+    }
+    let under_temp = real
+        .parent()
+        .map(|p| roots.iter().any(|r| p.starts_with(r)))
+        .unwrap_or(false);
+    if !under_temp {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(&real) else {
         return false;
     };
-    name_ok && real.parent() == Some(expected_real.as_path())
+    expected_sha.len() == 64 && sha256_hex(&bytes).eq_ignore_ascii_case(expected_sha.trim())
 }
 
 // Watchdog bridge: quá thời gian cho lệnh không phải tải dài → kill cây Python, reset busy.
@@ -273,10 +380,16 @@ fn pending_timeout_secs(pending: Option<&str>) -> Option<u64> {
         Some("office_download") => Some(750),
         Some("app_update") => Some(750),
         Some("activate") => Some(620),
-        Some("probe") => Some(120),
-        Some("vnu_login") => Some(200),
+        Some("probe") => Some(300),
+        Some("vnu_login") => Some(450),
+        Some("vnu_import_table") => Some(60),
         Some("check_update_info") => Some(30),
-        _ => Some(120),
+        Some("restore_point") => Some(300),
+        Some("restore_point_apply") => Some(240),
+        Some("wu_clean") => Some(900),
+        Some("efi_scan") | Some("efi_hide") => Some(300),
+        Some("run_tweaks") | Some("undo_tweaks") | Some("tweak_action") => Some(1800),
+        _ => Some(300),
     }
 }
 
@@ -536,6 +649,7 @@ struct App {
     // Backend
     busy: bool,
     busy_since: Option<Instant>,
+    watchdog_tries: u8,
     rx: Option<Receiver<String>>,
     cmd_tx: Option<Sender<String>>,
     pending: Option<&'static str>,
@@ -576,6 +690,7 @@ struct App {
     current_job_started: Option<SystemTime>,
     download_history: Vec<HistoryItem>,
     pending_update_script: Option<String>,
+    pending_update_sha: Option<String>,
     update_latest: Option<String>,
     update_notes: String,
     show_update_notes: bool,
@@ -633,6 +748,7 @@ impl Default for App {
             tab: 0,
             busy: false,
             busy_since: None,
+            watchdog_tries: 0,
             rx: None,
             cmd_tx: None,
             pending: None,
@@ -671,6 +787,7 @@ impl Default for App {
             current_job_started: None,
             download_history: Vec::new(),
             pending_update_script: None,
+            pending_update_sha: None,
             update_latest: None,
             update_notes: String::new(),
             show_update_notes: false,
@@ -1036,11 +1153,19 @@ impl App {
         if u.len() < 10 || u.chars().any(char::is_whitespace) {
             return false;
         }
-        let low = u.to_lowercase();
-        let rest = if let Some(r) = low.strip_prefix("https://") {
-            &u[u.len() - r.len()..]
-        } else if let Some(r) = low.strip_prefix("http://") {
-            &u[u.len() - r.len()..]
+        // So prefix theo byte ASCII trực tiếp trên u (không suy index từ
+        // to_lowercase vì Unicode như KELVIN SIGN U+212A làm đổi độ dài → panic).
+        let bytes = u.as_bytes();
+        let rest = if bytes
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        {
+            &u[8..]
+        } else if bytes
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+        {
+            &u[7..]
         } else {
             return false;
         };
@@ -1379,6 +1504,7 @@ impl App {
         let req = json!({"id": 1, "cmd": cmd, "args": args}).to_string();
         self.busy = true;
         self.busy_since = Some(Instant::now());
+        self.watchdog_tries = 0;
         self.pending = Some(cmd);
         if tx.send(req).is_err() {
             self.busy = false;
@@ -1486,13 +1612,18 @@ impl App {
                             .take(24)
                             .collect();
                         if updated {
+                            let script_sha = v["script_sha256"]
+                                .as_str()
+                                .map(str::trim)
+                                .unwrap_or("");
                             let script_opt = v["script"]
                                 .as_str()
                                 .map(str::trim)
-                                .filter(|s| valid_update_script(s));
+                                .filter(|s| valid_update_script(s, script_sha));
                             if let Some(script) = script_opt {
                                 self.progress = 100.0;
                                 self.pending_update_script = Some(script.to_string());
+                                self.pending_update_sha = Some(script_sha.to_string());
                                 self.push_log(format!(
                                     "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
                                 ));
@@ -1917,6 +2048,7 @@ impl App {
                     let err = err.trim().to_string();
                     if !err.is_empty() {
                         // loaded=true + restore_error: không auto-retry loop; mở tab/Tải lại để thử.
+                        self.progress = 0.0;
                         self.restore_error = err.clone();
                         self.restore_points.clear();
                         self.restore_selected = None;
@@ -2054,16 +2186,31 @@ impl App {
                     );
                     // Kill cây Python nhưng GIỮ busy/pending: worker sẽ gửi
                     // __bridge_fail__ cho đúng request này rồi worker_done mới reset,
-                    // tránh race fail cũ rơi vào lệnh mới.
-                    kill_backend_tree();
-                    self.busy_since = Some(Instant::now());
+                    // tránh race fail cũ rơi vào lệnh mới. Nếu taskkill thất bại 2 lần
+                    // thì buộc reset UI để app không kẹt vĩnh viễn.
+                    let killed = kill_backend_tree();
+                    self.watchdog_tries = self.watchdog_tries.saturating_add(1);
                     self.progress = 0.0;
-                    self.detail = "Backend quá hạn — đang khởi động lại bridge...".into();
-                    if self.pending == Some("restore_points") {
-                        self.restore_loaded = true;
-                        self.restore_points.clear();
-                        self.restore_selected = None;
-                        self.restore_error = "Backend quá hạn khi tải điểm khôi phục.".into();
+                    if !killed && self.watchdog_tries >= 2 {
+                        self.busy = false;
+                        self.busy_since = None;
+                        self.pending = None;
+                        self.download_paused = false;
+                        self.cancelling_download = false;
+                        self.probe_inflight_url = None;
+                        self.watchdog_tries = 0;
+                        APP_BUSY.store(false, Ordering::Relaxed);
+                        self.detail = "Backend treo — đã buộc dừng.".into();
+                    } else {
+                        self.busy_since = Some(Instant::now());
+                        self.detail = "Backend quá hạn — đang khởi động lại bridge...".into();
+                        if self.pending == Some("restore_points") {
+                            self.restore_loaded = true;
+                            self.restore_points.clear();
+                            self.restore_selected = None;
+                            self.restore_error =
+                                "Backend quá hạn khi tải điểm khôi phục.".into();
+                        }
                     }
                 }
             }
@@ -2126,6 +2273,7 @@ impl App {
                 self.cancelling_download && finished == Some("download_start");
             self.busy = false;
             self.busy_since = None;
+            self.watchdog_tries = 0;
             APP_BUSY.store(false, Ordering::Relaxed);
             self.pending = None;
             self.download_paused = false;
@@ -2206,8 +2354,9 @@ impl App {
                 }
             }
             if finished == Some("app_update") {
+                let script_sha = self.pending_update_sha.take().unwrap_or_default();
                 if let Some(script) = self.pending_update_script.take() {
-                    if !valid_update_script(&script) {
+                    if !valid_update_script(&script, &script_sha) {
                         self.push_log(
                             "❌ Script cập nhật không còn tồn tại/không hợp lệ — không thoát app.",
                         );
@@ -2707,6 +2856,7 @@ impl App {
                 if self.start_backend("restore_points", json!({})) {
                     self.restore_loaded = true;
                     self.restore_error.clear();
+                    self.progress = 0.0;
                     self.detail = "Đang tải điểm khôi phục…".into();
                     self.push_log("▶ Đang tải danh sách điểm khôi phục…");
                 }
@@ -2849,7 +2999,22 @@ impl App {
                 }
             }
             Message::VnuOpen => {
-                self.start_backend("vnu_open_url", json!({"url": self.vnu_url.trim()}));
+                let u = self.vnu_url.trim().to_lowercase();
+                let host = u
+                    .strip_prefix("https://")
+                    .and_then(|r| r.split('/').next())
+                    .and_then(|a| a.split(':').next())
+                    .unwrap_or("");
+                if host == "vnu.edu.vn" || host.ends_with(".vnu.edu.vn") {
+                    self.start_backend("vnu_open_url", json!({"url": self.vnu_url.trim()}));
+                } else {
+                    self.push_log("⚠ Chỉ mở được URL HTTPS thuộc vnu.edu.vn.");
+                    self.toast(
+                        ToastKind::Warn,
+                        "VNU",
+                        "URL phải là HTTPS thuộc vnu.edu.vn.",
+                    );
+                }
             }
             Message::VnuClear => {
                 if self.start_backend("vnu_clear_session", json!({})) {
@@ -4941,18 +5106,23 @@ fn kill_bridge_proc(proc: &mut Option<BridgeProc>) {
 
 // Kill cả cây tiến trình Python bridge (kể cả yt-dlp/ffmpeg/installer con) khi
 // watchdog quá hạn hoặc người dùng chọn Thoát ngay (buộc).
-fn kill_backend_tree() {
+fn kill_backend_tree() -> bool {
     let pid = BACKEND_PID.load(Ordering::Relaxed);
     if pid == 0 {
-        return;
+        return false;
     }
-    let _ = Command::new("taskkill")
+    let ok = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    BACKEND_PID.store(0, Ordering::Relaxed);
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        BACKEND_PID.store(0, Ordering::Relaxed);
+    }
+    ok
 }
 
 // Worker sở hữu MỘT tiến trình Python thường trú (`toolbox... --bridge`).
@@ -7577,6 +7747,21 @@ mod tests {
             assert!(!App::is_probable_url(bad), "bad url {bad}");
         }
         assert!(App::is_probable_url("https://a.com:8080/x"));
+        // Unicode làm to_lowercase đổi độ dài (KELVIN SIGN U+212A) không được panic.
+        assert!(!App::is_probable_url("https://\u{212A}abc"));
+        assert!(!App::is_probable_url("http://\u{212A}"));
+    }
+
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

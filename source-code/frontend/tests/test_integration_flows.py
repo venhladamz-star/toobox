@@ -23,6 +23,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+
+# Test dùng mock server local (127.0.0.1) cho VNU — bật cờ loopback tường minh.
+os.environ["TOOLBOX_ALLOW_LOCAL_VNU"] = "1"
 import time
 import urllib.parse
 import zipfile
@@ -1033,8 +1036,7 @@ def test_update(mod):
                 else ""
             )
             staged_src = (
-                Path(tempfile.gettempdir())
-                / "ToolboxUpdate"
+                Path(done_pkg["script"]).parent
                 / "pkg"
                 / "source-code"
                 / "toolbox_backend.py"
@@ -1255,8 +1257,9 @@ def test_update(mod):
             mod.verify_update_signature = orig_verify_sig
             mod.verify_package_signature = orig_verify_pkg
             # Dọn file staged trong %TEMP%\ToolboxUpdate
-            upd = Path(tempfile.gettempdir()) / "ToolboxUpdate"
-            shutil.rmtree(upd, ignore_errors=True)
+            for upd in Path(tempfile.gettempdir()).glob("ToolboxUpdate*"):
+                if upd.is_dir():
+                    shutil.rmtree(upd, ignore_errors=True)
             srv.shutdown()
             srv.server_close()
 
@@ -1409,7 +1412,8 @@ def test_wrappers(mod):
         mod.vnu_auto_login = fake_ok
         ev = []
         mod._bridge_vnu_login(
-            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "secret"}, ev.append
+            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "secret"},
+            ev.append,
         )
         ok(
             "_bridge_vnu_login logged_in",
@@ -1427,7 +1431,8 @@ def test_wrappers(mod):
         mod.vnu_auto_login = fake_bad
         ev2 = []
         mod._bridge_vnu_login(
-            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "wrong"}, ev2.append
+            {"url": "http://127.0.0.1/login", "user": "sv001", "pw": "wrong"},
+            ev2.append,
         )
         ok(
             "_bridge_vnu_login bad_credentials",

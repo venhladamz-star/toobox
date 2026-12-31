@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.7", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.8", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -558,12 +558,56 @@ def main():
             == (False, ""),
         )
         ok(
-            "_ytdlp_version FileNotFoundError → '' (hỏng, không phải None)",
+            "_ytdlp_version FileNotFoundError/OSError → '' (hỏng, không phải None)",
             mod._ytdlp_version(
                 {"yt_dlp": str(Path(td) / "missing-ytdlp.exe")},
                 lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()),
             )
+            == ""
+            and mod._ytdlp_version(
+                {"yt_dlp": str(Path(td) / "missing-ytdlp.exe")},
+                lambda *a, **k: (_ for _ in ()).throw(OSError(193, "bad exe")),
+            )
             == "",
+        )
+        ok(
+            "_safe_rel_path chặn tên thiết bị/ký tự cấm",
+            all(
+                mod._safe_rel_path(x) == ""
+                for x in [
+                    "CON",
+                    "CON .txt",
+                    "conin$",
+                    "CONOUT$",
+                    "COM1",
+                    "LPT¹",
+                    "a<b",
+                    'a"b',
+                ]
+            ),
+        )
+        ok(
+            "vnu_classify_login_state chặn URL ngoài vnu.edu.vn",
+            mod.vnu_classify_login_state(
+                {
+                    "url": "https://evil.example/login",
+                    "readyState": "complete",
+                    "hasLoginForm": True,
+                    "token": "tok",
+                }
+            )[0]
+            == "blocked_domain",
+        )
+        vu_bad = mod.bridge_handle(
+            {"cmd": "vnu_open_url", "args": {"url": "https://evil.example/x"}}
+        )
+        vu_http = mod.bridge_handle(
+            {"cmd": "vnu_open_url", "args": {"url": "http://dangkyhoc.vnu.edu.vn/x"}}
+        )
+        ok(
+            "vnu_open_url chỉ cho HTTPS *.vnu.edu.vn",
+            vu_bad.get("ok") is False and vu_http.get("ok") is False,
+            str((vu_bad, vu_http)),
         )
         oh_dir = Path(td) / "ohook"
         (oh_dir / "Office16").mkdir(parents=True)
@@ -1042,7 +1086,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.7"
+            and v["data"]["version"] == "3.1.8"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1155,7 +1199,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.7" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.8" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

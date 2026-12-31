@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.1.7)
+# Toolbox Rust UI — Design contract (v3.1.8)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -27,7 +27,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 | `input` | `#F8FAFC` | `#0B0F1A` | input, panel phụ không viền |
 | `border / border_strong` | `#DBEAFE / #93C5FD` | xám-xanh alpha 0.20 / 0.42 | viền mảnh, focus/hover |
 | `input_border` | `#7D8FA3` | xám-xanh alpha 0.60 | viền input/checkbox/secondary (≥3:1) |
-| `text / muted / dim` | `#0F172A / #475569 / #5B6777` | `#F8FAFC / #CBD5E1 / #94A3B8` | chữ chính / phụ / metadata (≥4.5:1 trên card, sidebar, card_hi) |
+| `text / muted / dim` | `#0F172A / #47566A / #5B6777` | `#F8FAFC / #CBD5E1 / #94A3B8` | chữ chính / phụ / metadata (≥4.5:1 trên card, sidebar, card_hi) |
 | `primary` | `#1E3A8A` | `#93C5FD` | heading, nav active, link |
 | `accent` | `#2563EB` | `#60A5FA` | focus, progress, chip bản mới (≥4.5:1 trên card) |
 | `violet / violet_deep` | `#7C3AED / #6D28D9` | `#7D4CE6 / #6D28D9` | nút primary/CTA |
@@ -93,7 +93,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.7)
+## Tải file & phản hồi (v3.1.8)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).

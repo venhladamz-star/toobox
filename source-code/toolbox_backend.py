@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.7"
+APP_VERSION = "3.1.8"
 
 
 class DummyStream(io.StringIO):
@@ -776,7 +776,10 @@ def _ytdlp_version(paths, run):
     """
     try:
         p = run([paths["yt_dlp"], "--version"], timeout=30)
-    except FileNotFoundError:
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError:
+        # Thiếu file / WinError 193 (không phải exe hợp lệ) / permission → hỏng.
         return ""
     except Exception:
         return None
@@ -3499,16 +3502,28 @@ def _vnu_ws_parse(buf):
 
 
 class _VnuWS:
-    """Client WebSocket tối giảu (handshake + frame text/binary)."""
+    """Client WebSocket tối giản (handshake + frame text/binary)."""
 
-    def __init__(self, url, timeout=20):
-        if not url.startswith("ws://"):
-            raise ValueError("chi ho tro ws://, nhan %r" % url)
-        rest = url[5:]
-        hostport, _, path = rest.partition("/")
-        path = "/" + path
-        host, _, port = hostport.partition(":")
-        self.sock = socket.create_connection((host, int(port or 80)), timeout=timeout)
+    def __init__(self, url, timeout=20, expected_port=None):
+        p = urllib.parse.urlparse(str(url or ""))
+        host = (p.hostname or "").lower()
+        try:
+            port = int(p.port or 0)
+        except Exception:
+            port = 0
+        if p.scheme != "ws" or host not in ("127.0.0.1", "localhost", "::1"):
+            raise ValueError("chi ho tro ws:// loopback, nhan %r" % url)
+        if expected_port is not None and port != int(expected_port):
+            raise ValueError(
+                "WebSocket port %s khong khop CDP port %s" % (port, expected_port)
+            )
+        if not port:
+            raise ValueError("WebSocket thieu port")
+        path = p.path or "/"
+        if p.query:
+            path += "?" + p.query
+        hostport = "%s:%d" % (host, port)
+        self.sock = socket.create_connection((host, port), timeout=timeout)
         self.sock.settimeout(timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         req = (
@@ -3524,10 +3539,23 @@ class _VnuWS:
                 raise RuntimeError("WebSocket: ket noi bi dong khi bat tay")
             buf += chunk
         head, _, self._buf = buf.partition(b"\r\n\r\n")
-        if b"101" not in head.split(b"\r\n")[0]:
-            raise RuntimeError(
-                "WebSocket: bat tay that bai: %r" % head.split(b"\r\n")[0]
-            )
+        lines = head.split(b"\r\n")
+        if b"101" not in lines[0]:
+            raise RuntimeError("WebSocket: bat tay that bai: %r" % lines[0])
+        # RFC 6455: Sec-WebSocket-Accept = base64(SHA1(key + GUID)).
+        want_accept = base64.b64encode(
+            hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
+            ).digest()
+        ).decode("ascii")
+        got_accept = ""
+        for ln in lines[1:]:
+            if b":" in ln:
+                k, v = ln.split(b":", 1)
+                if k.strip().lower() == b"sec-websocket-accept":
+                    got_accept = v.strip().decode("ascii", "replace")
+        if got_accept != want_accept:
+            raise RuntimeError("WebSocket: Sec-WebSocket-Accept khong hop le")
 
     def send(self, text):
         self.sock.sendall(_vnu_ws_frame(text))
@@ -3739,6 +3767,24 @@ def _vnu_state_script():
     )
 
 
+def _vnu_url_allowed(url):
+    """Chỉ cho phép HTTPS thuộc vnu.edu.vn; loopback chỉ khi bật cờ test."""
+    try:
+        p = urllib.parse.urlparse(str(url or "").strip())
+        host = (p.hostname or "").lower()
+    except Exception:
+        return False
+    if p.scheme == "https" and (host == "vnu.edu.vn" or host.endswith(".vnu.edu.vn")):
+        return True
+    if (
+        os.environ.get("TOOLBOX_ALLOW_LOCAL_VNU") == "1"
+        and p.scheme in ("http", "https")
+        and host in ("127.0.0.1", "localhost", "::1")
+    ):
+        return True
+    return False
+
+
 def vnu_classify_login_state(state):
     """Trạng thái trang -> (status, chi tiết).
 
@@ -3756,6 +3802,8 @@ def vnu_classify_login_state(state):
         return "unknown", err
     if "url" not in state:
         return "unknown", ""
+    if str(state.get("url") or "").strip() and not _vnu_url_allowed(state.get("url")):
+        return "blocked_domain", ""
     if state.get("readyState") == "loading":
         return "unknown", ""
     url = (state.get("url") or "").lower()
@@ -4119,7 +4167,7 @@ def vnu_auto_login(
 
     cdp = None
     try:
-        cdp = _VnuCDP(_VnuWS(target["webSocketDebuggerUrl"]))
+        cdp = _VnuCDP(_VnuWS(target["webSocketDebuggerUrl"], expected_port=port))
         try:
             cdp.call("Page.enable", timeout=10)
         except Exception:
@@ -4151,6 +4199,18 @@ def vnu_auto_login(
             except Exception:
                 time.sleep(0.5)
                 continue
+            if str(state.get("url") or "").strip() and not _vnu_url_allowed(
+                state.get("url")
+            ):
+                _log(
+                    "Trang đăng nhập chuyển hướng ra ngoài vnu.edu.vn — dừng để bảo vệ mật khẩu."
+                )
+                return {
+                    "status": "blocked_domain",
+                    "detail": "Trang đăng nhập chuyển hướng ra ngoài vnu.edu.vn — đã dừng để bảo vệ mật khẩu.",
+                    "port": port,
+                    "profile": profile,
+                }
             if vnu_should_reuse_session(state):
                 vnu_note_login(profile)
                 _log(
@@ -4188,7 +4248,22 @@ def vnu_auto_login(
             except Exception:
                 time.sleep(1)
                 continue
-            status, detail = vnu_classify_login_state(state)
+            if str(state.get("url") or "").strip() and not _vnu_url_allowed(
+                state.get("url")
+            ):
+                status = "blocked_domain"
+            else:
+                status, detail = vnu_classify_login_state(state)
+            if status == "blocked_domain":
+                _log(
+                    "Trang đăng nhập chuyển hướng ra ngoài vnu.edu.vn — dừng để bảo vệ mật khẩu."
+                )
+                return {
+                    "status": "blocked_domain",
+                    "detail": "Trang đăng nhập chuyển hướng ra ngoài vnu.edu.vn — đã dừng để bảo vệ mật khẩu.",
+                    "port": port,
+                    "profile": profile,
+                }
             action, _msg = vnu_login_action(status, filled, submits)
             if action == "done":
                 if status == "bad_credentials":
@@ -4743,7 +4818,30 @@ def _bridge_app_download(a, emit):
                     xdir = os.path.join(dest, app["key"])
                     tmpdir = tempfile.mkdtemp(prefix=app["key"] + "_", dir=dest)
                     with zipfile.ZipFile(path) as zf:
-                        zf.extractall(tmpdir)
+                        infos = zf.infolist()
+                        if len(infos) > 200:
+                            raise RuntimeError("Gói portable có quá nhiều file.")
+                        if (
+                            sum(i.file_size for i in infos if not i.is_dir())
+                            > 200 * 1024 * 1024
+                        ):
+                            raise RuntimeError(
+                                "Gói portable giải nén quá lớn (>200MB)."
+                            )
+                        for info in infos:
+                            rel = _safe_rel_path(info.filename)
+                            if not rel:
+                                raise RuntimeError(
+                                    "Gói portable chứa đường dẫn không an toàn: %s"
+                                    % info.filename
+                                )
+                            dest_i = os.path.join(tmpdir, *rel.split("/"))
+                            if info.is_dir():
+                                os.makedirs(dest_i, exist_ok=True)
+                            else:
+                                os.makedirs(os.path.dirname(dest_i), exist_ok=True)
+                                with open(dest_i, "wb") as out_f:
+                                    out_f.write(zf.read(info))
                     rel_run = app["run"].replace("/", os.sep)
                     target_tmp = os.path.join(tmpdir, rel_run)
                     sig = authenticode_status(target_tmp)
@@ -4870,21 +4968,7 @@ def _bridge_vnu_login(a, emit):
     url = str(a.get("url") or "https://dangkyhoc.vnu.edu.vn/dang-nhap").strip()
     user = str(a.get("user", "")).strip()
     pw = str(a.get("pw", ""))
-    try:
-        _u = urllib.parse.urlparse(url)
-        _host = (_u.hostname or "").lower()
-        _vnu_https = _u.scheme == "https" and (
-            _host == "vnu.edu.vn" or _host.endswith(".vnu.edu.vn")
-        )
-        _loop_http = _u.scheme == "http" and _host in (
-            "127.0.0.1",
-            "localhost",
-            "::1",
-        )
-        _url_ok = bool(_u.netloc) and (_vnu_https or _loop_http)
-    except Exception:
-        _url_ok = False
-    if not _url_ok:
+    if not _vnu_url_allowed(url):
         emit(
             {
                 "event": "done",
@@ -5296,13 +5380,13 @@ def _safe_rel_path(name):
     parts = [p for p in norm.split("/") if p not in ("", ".")]
     if not parts:
         return ""
-    reserved = {"CON", "PRN", "AUX", "NUL"}
+    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     for p in parts:
-        # Chặn '..', Windows trailing dot/space, ổ đĩa/ADS (':'), tên thiết bị.
-        if p == ".." or p.endswith((".", " ")) or ":" in p or "\x00" in p:
+        # Chặn '..', Windows trailing dot/space, ký tự cấm/ADS, tên thiết bị.
+        if p == ".." or p.endswith((".", " ")) or any(ch in p for ch in ':"<>|?*\x00'):
             return ""
-        base = p.split(".", 1)[0].upper()
-        if base in reserved or re.fullmatch(r"(COM|LPT)[1-9]", base):
+        base = p.rstrip(" .").split(".", 1)[0].strip(" ").upper()
+        if base in reserved or re.fullmatch(r"(COM|LPT)[0-9¹²³]", base):
             return ""
     return "/".join(parts)
 
@@ -5405,18 +5489,9 @@ def stage_update(manifest, pid=None):
     base_dir = os.path.dirname(os.path.abspath(__file__))
     target = os.path.abspath(os.path.join(base_dir, "..", "Toolbox.exe"))
     target_dir = os.path.dirname(target)
-    upd_dir = os.path.join(tempfile.gettempdir(), "ToolboxUpdate")
-    os.makedirs(upd_dir, exist_ok=True)
-    # Dọn gói cũ còn sót từ lần cập nhật trước (tránh tích tụ %TEMP%).
-    for stale in ("pkg", "package.zip", "Toolbox-new.exe"):
-        sp = os.path.join(upd_dir, stale)
-        try:
-            if os.path.isdir(sp):
-                shutil.rmtree(sp, ignore_errors=True)
-            elif os.path.exists(sp):
-                os.remove(sp)
-        except OSError:
-            pass
+    # Thư mục random mỗi lần (không dùng chung %TEMP%\ToolboxUpdate cố định)
+    # để giảm TOCTOU; frontend kiểm tra hash script trước khi chạy.
+    upd_dir = tempfile.mkdtemp(prefix="ToolboxUpdate-", dir=tempfile.gettempdir())
     script = os.path.join(upd_dir, "apply_update.cmd")
     wait_block = ""
     if pid is not None:
@@ -5540,6 +5615,8 @@ def stage_update(manifest, pid=None):
         return {
             "ok": True,
             "script": script,
+            "script_sha256": _sha256_file(script).lower(),
+            "upd_dir": upd_dir,
             "target": target,
             "tmp_exe": new_exe,
             "pkg_dir": pkg_dir,
@@ -5611,6 +5688,8 @@ def stage_update(manifest, pid=None):
     return {
         "ok": True,
         "script": script,
+        "script_sha256": _sha256_file(script).lower(),
+        "upd_dir": upd_dir,
         "target": target,
         "tmp_exe": tmp_exe,
         "latest": manifest.get("latest", ""),
@@ -5665,6 +5744,8 @@ def _bridge_update(a, emit):
                 "updated": True,
                 "latest": info.get("latest"),
                 "script": staged.get("script"),
+                "script_sha256": staged.get("script_sha256"),
+                "upd_dir": staged.get("upd_dir"),
                 "target": staged.get("target"),
                 "mode": staged.get("mode", "exe"),
             }
@@ -5934,13 +6015,11 @@ def bridge_handle(req):
             return {"error": str(exc)}
     if cmd == "vnu_open_url":
         url = str(a.get("url") or "https://dangkyhoc.vnu.edu.vn/dang-nhap").strip()
-        try:
-            parsed = urllib.parse.urlparse(url)
-            valid = parsed.scheme in ("http", "https") and bool(parsed.netloc)
-        except Exception:
-            valid = False
-        if not valid:
-            return {"ok": False, "error": "Chỉ mở được URL http/https hợp lệ."}
+        if not _vnu_url_allowed(url):
+            return {
+                "ok": False,
+                "error": "Chỉ mở được URL HTTPS thuộc vnu.edu.vn (http/https hợp lệ).",
+            }
         try:
             os.startfile(url)
             return {"ok": True, "url": url}
