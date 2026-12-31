@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.4"
+APP_VERSION = "3.2.5"
 
 
 class DummyStream(io.StringIO):
@@ -3855,7 +3855,8 @@ def _vnu_url_allowed(url):
     if p.scheme == "https" and (host == "vnu.edu.vn" or host.endswith(".vnu.edu.vn")):
         return True
     if (
-        os.environ.get("TOOLBOX_ALLOW_LOCAL_VNU") == "1"
+        _dev_flags_allowed()
+        and os.environ.get("TOOLBOX_ALLOW_LOCAL_VNU") == "1"
         and p.scheme in ("http", "https")
         and host in ("127.0.0.1", "localhost", "::1")
     ):
@@ -4594,7 +4595,8 @@ MAS_SCRIPT_URL = "https://get.activated.win"
 # Script MAS hiện tại (wrapper PowerShell tải MAS_AIO.cmd từ commit ghim của massgravel).
 # Script đổi bản -> hash lệch -> fail-closed, chỉ chạy script đã xác minh SHA-256.
 MAS_SCRIPT_SHA256 = "30ff8608863bd4d1a3bd2f5907ac1cfd9e88a89ba3ff4847fd6e6951f9cab7b7"
-MAS_SCRIPT_MAX_BYTES = 65536
+# Base64 trong command line PowerShell: ~24KB script -> ~32K ký tự (giới hạn CreateProcess).
+MAS_SCRIPT_MAX_BYTES = 24576
 
 
 def _verify_mas_script(data):
@@ -4719,7 +4721,7 @@ def _kill_process_tree(proc):
         killed = False
         if os.name == "nt" and pid:
             r = subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                [_system32_exe("taskkill.exe"), "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
@@ -5302,9 +5304,20 @@ def _normalize_update_url(url):
 DEV_UPDATE_OVERRIDE = True
 
 
+def _dev_flags_allowed():
+    """True chỉ khi backend chạy từ source dev (không phải bundle/portable release)."""
+    if not DEV_UPDATE_OVERRIDE:
+        return False
+    if os.path.isfile(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "RELEASE_BUILD")
+    ):
+        return False
+    return True
+
+
 def _update_override_allowed():
     """Chỉ test/dev (chạy từ source) + env mới được ghi đè URL/signer."""
-    return bool(DEV_UPDATE_OVERRIDE) and (
+    return _dev_flags_allowed() and (
         os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE") == "1"
     )
 
@@ -5360,7 +5373,15 @@ def update_signature_info(path, runner=None):
         "Write-Output ('{0}|{1}|{2}' -f $s.Status, $s.SignerCertificate.Thumbprint, $s.SignerCertificate.Subject)"
         % quoted
     )
-    rc, out = runner(["powershell", "-NoProfile", "-Command", ps], timeout=30)
+    rc, out = runner(
+        [
+            _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe"),
+            "-NoProfile",
+            "-Command",
+            ps,
+        ],
+        timeout=30,
+    )
     line = ""
     for raw in (out or "").strip().splitlines():
         if raw.strip():
@@ -5436,7 +5457,13 @@ def verify_package_signature(checksums_bytes, sig_b64, cert_der, expected=None):
                 )
             )
             rc, out, _err = _run_cmd(
-                ["powershell", "-NoProfile", "-Command", ps], timeout=30
+                [
+                    _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe"),
+                    "-NoProfile",
+                    "-Command",
+                    ps,
+                ],
+                timeout=30,
             )
             if rc != 0:
                 return False, ""
@@ -5798,6 +5825,11 @@ def stage_update(manifest, pid=None, upd_dir=None):
         upd_dir = tempfile.mkdtemp(prefix="ToolboxUpdate-", dir=tempfile.gettempdir())
     else:
         os.makedirs(upd_dir, exist_ok=True)
+    for _p in (target, upd_dir, base_dir):
+        if "%" in _p:
+            raise RuntimeError(
+                "Đường dẫn cài đặt chứa ký tự '%' không hỗ trợ cập nhật an toàn."
+            )
     script = os.path.join(upd_dir, "apply_update.cmd")
     wait_block = ""
     if pid is not None:
@@ -5847,6 +5879,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
             "set SRC_HAD_OLD=0",
             "set SRC_APPLIED=0",
             "set BAK_OK=0",
+            "set TARGET_NEW=0",
             # Xoá .bak cũ trước khi backup: nếu copy backup lỗi thì rollback
             # không được phép khôi phục nhầm bản .bak từ lần cập nhật trước.
             'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
@@ -5886,6 +5919,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         lines += [
             'copy /Y "%s" "%s" >nul' % (new_exe, target),
             "if errorlevel 1 goto rollback",
+            "set TARGET_NEW=1",
         ]
         if have_src:
             lines += [
@@ -5928,14 +5962,14 @@ def stage_update(manifest, pid=None, upd_dir=None):
             'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
             % (target, target, target),
             'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
+            'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
             'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         ]
         if have_src:
             lines += [
                 # Chỉ khôi phục / xoá source-code khi script ĐÃ thực sự bắt đầu
                 # ghi đè (SRC_APPLIED=1). Restore lỗi thì GIỮ source-code.bak
-                # để người dùng còn bản lành; dùng /E (không /MIR) để không xoá
-                # dữ liệu phát sinh (downloads/settings/tools).
+                # và KHÔNG khởi động lại; dùng /E (không /MIR).
                 'if not "%%SRC_APPLIED%%"=="1" goto rb_clean_bak',
                 'if "%%SRC_BACKUP_OK%%"=="1" goto rb_restore_src',
                 'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
@@ -5944,13 +5978,13 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 ":rb_restore_src",
                 'robocopy "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
                 % (src_bak, src_dst),
-                "if errorlevel 8 goto rb_keep_bak",
+                "if errorlevel 8 goto rollback_fail",
                 ":rb_clean_bak",
                 'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
-                ":rb_keep_bak",
             ]
         lines += cleanup_lines
         lines += [
+            'if not exist "%s" goto rollback_fail' % target,
             'start "" "%s"' % target,
             '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
             ":rollback_fail",
@@ -6002,6 +6036,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
     lines += [
         "set BAK_OK=0",
+        "set TARGET_NEW=0",
         'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'if not exist "%s" goto no_bak_exe' % target,
         'copy /Y "%s" "%s.bak" >nul' % (target, target),
@@ -6010,6 +6045,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         ":no_bak_exe",
         'move /Y "%s" "%s" >nul' % (tmp_exe, target),
         "if errorlevel 1 goto rollback",
+        "set TARGET_NEW=1",
         'start "" "%s"' % target,
         "set /a START_TRY=0",
         ":verify_start",
@@ -6030,8 +6066,10 @@ def stage_update(manifest, pid=None, upd_dir=None):
         'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
         % (target, target, target),
         'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
+        'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
+        'if not exist "%s" goto rollback_fail' % target,
         'start "" "%s"' % target,
         '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ":rollback_fail",

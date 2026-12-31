@@ -54,8 +54,7 @@ fn main() {
         panic!("backend_bundle.meta thieu hash");
     }
     println!("cargo:rustc-env=TOOLBOX_BUNDLE_MANIFEST_SHA256={manifest_sha}");
-    println!("cargo:rustc-env=TOOLBOX_BUNDLE_BACKEND_SHA256={backend_sha}");
-    println!("cargo:rustc-env=TOOLBOX_BUNDLE_PYTHON_SHA256={python_sha}");
+    let _ = (backend_sha, python_sha);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

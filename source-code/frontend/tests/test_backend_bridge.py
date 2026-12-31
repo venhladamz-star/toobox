@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.4", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.5", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -1284,7 +1284,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.4"
+            and v["data"]["version"] == "3.2.5"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1397,7 +1397,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.4" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.5" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

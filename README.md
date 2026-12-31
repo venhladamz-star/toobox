@@ -1,24 +1,22 @@
-# Toolbox v3.2.4
+# Toolbox v3.2.5
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.2.4`:
+Vào mục **Releases** → bản mới nhất `v3.2.5`:
 
 - `Toolbox.exe` — **chỉ cần 1 file này là chạy được**. Exe đã nhúng sẵn backend Python + runtime Python; lần đầu chạy tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code` (các tool nặng ffmpeg/deno/yt-dlp/aria2c tự tải khi cần). Tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode.
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source (checksums.sha256 được ký RSA-SHA256 + signer.cer).
-- `Toolbox-v3.2.4-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c).
+- `Toolbox-v3.2.5-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c; có marker `RELEASE_BUILD` khoá override dev).
 
-## Có gì ở v3.2.4 (audit vòng 14 — 5 subagent)
+## Có gì ở v3.2.5 (audit vòng 15 — 4 subagent)
 
-- **Standalone an toàn:** chặn ghi xuyên reparse point (junction/symlink) khi cài/giải nén — fail-closed; `install_staging` chỉ thay entry bundle, tách bản cũ thành công mới ghi bản mới, rollback không xoá file gốc; verify lại `standalone_ready` sau khi cài.
-- **Hiệu năng:** resolve + verify backend một lần lúc khởi động (`OnceLock`) — hết cảnh đọc/SHA-256 20.75 MB runtime mỗi lần lưu log/settings.
-- **Bảo mật:** `TOOLBOX_PYTHON`/`TOOLBOX_HOME` chỉ dùng ở debug build (release bỏ qua); MAS không ghi script ra file tạm rồi mở lại theo path nữa — truyền nội dung đã verify SHA-256 qua base64 thẳng vào PowerShell System32; taskkill dùng `%SystemRoot%\System32\taskkill.exe`.
-- **Watchdog / request id:** mỗi request có id tăng dần, backend echo id trong mọi event/`__bridge_end__`/fail; UI bỏ qua response cũ sau khi force-reset — không ghi nhầm lịch sử/lệnh mới.
-- **Updater:** rollback dừng exe mới + python con trước khi copy `.bak`, kiểm errorlevel, không khởi động lại bản lỗi; xoá `Toolbox.exe.bak` sau cập nhật thành công.
-- **Khác:** settings/queue/history đọc được UTF-16/UTF-32 BOM; `decode_text_file` thêm UTF-32BE; bỏ ghi thẳng không atomic khi MoveFileEx lỗi; banner xác nhận hiển thị toàn cục mọi tab; docs override đúng; test mới.
+- **Fail-closed backend:** bỏ fallback `toolbox_backend.py`/`python` theo CWD/PATH; chỉ chạy script tuyệt đối đã xác minh (portable có runtime cạnh exe hoặc bundle manifest SHA-256).
+- **Dev/test flags:** `TOOLBOX_ALLOW_MULTI`, `TOOLBOX_ALLOW_LOCAL_VNU` chỉ có tác dụng ở debug/source; full.zip có `RELEASE_BUILD` nên override URL/signer bị khoá cả bản portable.
+- **Updater rollback:** `TARGET_NEW` + `rollback_fail`: không khởi động lại bản lỗi/source hỏng, kiểm errorlevel khi copy `.bak`/robocopy restore, xoá exe mới nếu không có bản cũ; từ chối đường dẫn chứa `%`.
+- **Khác:** `kill_bridge_proc` diệt cả cây bằng taskkill System32; `taskkill`/`powershell` ở đường xác minh chữ ký/MAS dùng System32; ConfirmYes không mất thao tác khi đang bận; cache resolve backend một lần kể cả standalone; MAS cap 24KB; banner động số tweak; docs.
 - Test: **115** backend-bridge + **81** integration + **12** Rust unit = **208 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
@@ -32,7 +30,7 @@ Vào mục **Releases** → bản mới nhất `v3.2.4`:
     └── frontend/ (Rust/iced + tests + build_bundle.py + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.4-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.5-full.zip` ở Releases.
 
 ## Build lại
 

@@ -1054,7 +1054,8 @@ def test_update(mod):
                 and "SRC_BACKUP_OK" in script_pkg
                 and "SRC_HAD_OLD" in script_pkg
                 and "SRC_APPLIED" in script_pkg
-                and "rb_keep_bak" in script_pkg
+                and "TARGET_NEW" in script_pkg
+                and ":rollback_fail" in script_pkg
                 and "/MIR" not in script_pkg
                 and "set SRC_APPLIED=1" in script_pkg
                 and "BAK_OK" in script_pkg

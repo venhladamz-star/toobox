@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.4";
+const APP_VERSION: &str = "3.2.5";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -2972,6 +2972,10 @@ impl App {
                 }
             }
             Message::ConfirmYes => {
+                if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                    return Task::none();
+                }
                 let confirm_seq = self.confirm_seq.take();
                 if let Some(kind) = self.confirm_action.take() {
                     match kind {
@@ -5048,6 +5052,9 @@ fn spawn_bridge_proc() -> Result<BridgeProc, String> {
         None => return Err("Không tìm thấy Python backend (runtime/python/python.exe)".to_string()),
     };
     let script = backend_script();
+    if script.is_empty() || !Path::new(&script).is_absolute() {
+        return Err("Backend chưa sẵn sàng hoặc chưa xác minh được (bundle/source-code).".to_string());
+    }
     let mut cmd = Command::new(&py);
     cmd.args(["-B", "-X", "utf8", &script, "--bridge"])
         .stdin(Stdio::piped())
@@ -5084,6 +5091,15 @@ fn bridge_fail_line(id: u64, msg: &str) -> String {
 
 fn kill_bridge_proc(proc: &mut Option<BridgeProc>) {
     if let Some(mut bad) = proc.take() {
+        // Diệt cả cây (python + yt-dlp/ffmpeg con) bằng taskkill System32.
+        let pid_s = bad.child.id().to_string();
+        let _ = Command::new(system32_exe("taskkill.exe"))
+            .args(["/PID", &pid_s, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .status();
         let _ = bad.child.kill();
         let _ = bad.child.wait();
     }
@@ -5725,7 +5741,7 @@ static SINGLE_MUTEX: AtomicIsize = AtomicIsize::new(0);
 
 fn acquire_single_instance() -> bool {
     // Cho phép chạy nhiều instance khi test/dev (mặc định vẫn single-instance).
-    if std::env::var("TOOLBOX_ALLOW_MULTI").as_deref() == Ok("1") {
+    if cfg!(debug_assertions) && std::env::var("TOOLBOX_ALLOW_MULTI").as_deref() == Ok("1") {
         return true;
     }
     #[link(name = "kernel32")]
@@ -7065,11 +7081,15 @@ fn install_staging(staging: &std::path::Path, dir: &std::path::Path) -> bool {
 /// đã nhúng vào %LOCALAPPDATA%\Toolbox\source-code bằng tar.exe của Windows.
 /// Giải nén vào thư mục staging, verify hash, rồi mới thay thế bản cũ (fail-closed).
 fn ensure_standalone_backend() {
-    if find_relative_backend(true).is_some() {
+    if let Some(p) = find_relative_backend(true) {
+        let _ = BACKEND_SCRIPT_CACHE.set(p.to_string_lossy().into_owned());
         return;
     }
     let dir = standalone_source_dir();
     if standalone_ready(&dir) {
+        let _ = BACKEND_SCRIPT_CACHE.set(
+            dir.join(BACKEND_FILE).to_string_lossy().into_owned(),
+        );
         return;
     }
     let Some(parent) = dir.parent() else {
@@ -7118,7 +7138,11 @@ fn ensure_standalone_backend() {
         let _ = std::fs::remove_dir_all(&staging);
         return;
     }
-    if !install_staging(&staging, &dir) {
+    if install_staging(&staging, &dir) {
+        let _ = BACKEND_SCRIPT_CACHE.set(
+            dir.join(BACKEND_FILE).to_string_lossy().into_owned(),
+        );
+    } else {
         let _ = std::fs::remove_dir_all(&staging);
     }
 }
@@ -7135,10 +7159,8 @@ fn backend_script() -> String {
             if standalone_ready(&standalone_dir) {
                 return standalone_dir.join(BACKEND_FILE).to_string_lossy().into_owned();
             }
-            if let Some(p) = find_relative_backend(false) {
-                return p.to_string_lossy().into_owned();
-            }
-            BACKEND_FILE.to_string()
+            // Fail-closed: không fallback đường dẫn tương đối theo CWD.
+            String::new()
         })
         .clone()
 }
@@ -7348,9 +7370,10 @@ fn confirm_banner(kind: &'static str, seq: Option<u32>) -> Element<'static, Mess
         "activate_win" | "activate_office" | "activate_both" => {
             "Tải và chạy script Microsoft Activation Scripts (MAS) từ https://get.activated.win bằng PowerShell (đã xác minh SHA-256)? Cần mạng; script chạy với quyền của Toolbox và có thể cần Admin.".to_string()
         }
-        "apply_tweaks" => {
-            "Áp dụng 23 tweak tối ưu an toàn (registry/hệ thống)? Nên bật Restore Point trước.".to_string()
-        }
+        "apply_tweaks" => format!(
+            "Áp dụng {} tweak tối ưu an toàn (registry/hệ thống)? Nên bật Restore Point trước.",
+            TWEAKS.len()
+        ),
         "act_disk_cleanup" => {
             "Chạy DISM StartComponentCleanup /ResetBase (WinSxS) + Disk Cleanup? Có thể mất bản cập nhật Windows cũ để rollback — thao tác lâu.".to_string()
         }
