@@ -101,7 +101,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.11", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.12", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -775,6 +775,33 @@ def main():
             and parsed_html["url"].endswith("/v9.9.9/Toolbox.exe"),
             str(parsed_html),
         )
+        argv_ps = mod._resolve_argv(["powershell", "-NoProfile", "-Command", "x"])
+        argv_reg = mod._resolve_argv(["reg", "query", "HKCU\\Software"])
+        argv_other = mod._resolve_argv(["notepad.exe", "a.txt"])
+        ok(
+            "_resolve_argv ??a tool h? th?ng v? System32, gi? nguy?n tool kh?c",
+            argv_ps[0].lower().endswith("powershell.exe")
+            and "system32" in argv_ps[0].lower()
+            and argv_reg[0].lower().endswith("reg.exe")
+            and "system32" in argv_reg[0].lower()
+            and argv_other == ["notepad.exe", "a.txt"],
+            str((argv_ps[:1], argv_reg[:1], argv_other[:1])),
+        )
+        with tempfile.TemporaryDirectory() as td_ar:
+            p_ar = Path(td_ar) / "x.txt"
+            p_ar.write_text("ok", encoding="utf-8")
+            mod._assert_no_reparse(p_ar)
+            ok("_assert_no_reparse cho ph?p ???ng d?n th??ng", True)
+        with tempfile.TemporaryDirectory() as td_bom:
+            p_bom = Path(td_bom) / "bom.html"
+            p_bom.write_bytes(b"\xff\xfe" + "Xin ch\u00e0o".encode("utf-16-le"))
+            p_bom32 = Path(td_bom) / "bom32.html"
+            p_bom32.write_bytes(b"\xff\xfe\x00\x00" + "Xin ch\u00e0o".encode("utf-32-le"))
+            ok(
+                "_read_text_auto doc UTF-16/UTF-32 BOM",
+                mod._read_text_auto(p_bom) == "Xin ch\u00e0o"
+                and mod._read_text_auto(p_bom32) == "Xin ch\u00e0o",
+            )
         app_url_bad = False
         try:
             mod._validate_app_download_url(
@@ -1290,7 +1317,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.11"
+            and v["data"]["version"] == "3.2.12"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1403,7 +1430,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.11" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.12" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

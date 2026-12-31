@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.11"
+APP_VERSION = "3.2.12"
 
 
 class DummyStream(io.StringIO):
@@ -5261,6 +5261,23 @@ def _bridge_vnu_login(a, emit):
         emit({"event": "done", "ok": False, "error": str(exc)})
 
 
+def _read_text_auto(path):
+    """Doc file text nhan UTF-8/UTF-16/UTF-32 co BOM."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith(b"\xff\xfe\x00\x00"):
+        return raw[4:].decode("utf-32-le", "replace")
+    if raw.startswith(b"\x00\x00\xfe\xff"):
+        return raw[4:].decode("utf-32-be", "replace")
+    if raw.startswith(b"\xff\xfe"):
+        return raw[2:].decode("utf-16-le", "replace")
+    if raw.startswith(b"\xfe\xff"):
+        return raw[2:].decode("utf-16-be", "replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    return raw.decode("utf-8", "replace")
+
+
 def _bridge_vnu_import(a, emit):
     path = a.get("path") or ""
     if not path or not os.path.exists(path):
@@ -5276,8 +5293,7 @@ def _bridge_vnu_import(a, emit):
                 }
             )
             return
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            html = f.read()
+        html = _read_text_auto(path)
         records, warnings = vnu_parse_class_table(html)
         if len(records) > 5000:
             warnings.append("File có hơn 5000 lớp — chỉ đọc 5000 lớp đầu.")

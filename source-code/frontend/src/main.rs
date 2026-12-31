@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.11";
+const APP_VERSION: &str = "3.2.12";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -5676,7 +5676,12 @@ fn write_text_atomic(path: &Path, text: &str) -> bool {
     unsafe extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
     }
-    let tmp = path.with_extension("json.tmp");
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(".{fname}.{}.{}.tmp", std::process::id(), nanos));
     if std::fs::write(&tmp, text).is_ok() {
         let wide = |p: &Path| -> Vec<u16> {
             p.as_os_str()
