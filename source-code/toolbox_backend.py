@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.5"
+APP_VERSION = "3.2.6"
 
 
 class DummyStream(io.StringIO):
@@ -508,6 +508,7 @@ def _fetch_to_file(url, headers, dest, on_chunk=None, timeout=60):
 
     on_chunk(số_byte_vừa_đọc, tổng_byte_hoặc_None). Trả về số byte đã tải.
     """
+    _assert_no_reparse(dest)
     req = urllib.request.Request(url, headers=headers or {"User-Agent": BROWSER_UA})
     tmp = dest + ".part"
     n = 0
@@ -598,7 +599,7 @@ def authenticode_status(path, runner=None):
         "Get-AuthenticodeSignature -LiteralPath '%s' | "
         "Select-Object -ExpandProperty Status" % quoted
     )
-    rc, out = runner(["powershell", "-NoProfile", "-Command", ps], timeout=30)
+    rc, out = runner([_PS_EXE, "-NoProfile", "-Command", ps], timeout=30)
     if rc != 0:
         return "Unknown"
     return (
@@ -1012,7 +1013,7 @@ def create_restore_point(desc="Toolbox", timeout=240):
         "Checkpoint-Computer -Description '%s' -RestorePointType "
         "MODIFY_SETTINGS -ErrorAction Stop" % desc.replace("'", "''")
     )
-    rc, out = run_cmd(["powershell", "-NoProfile", "-Command", ps], timeout=timeout)
+    rc, out = run_cmd([_PS_EXE, "-NoProfile", "-Command", ps], timeout=timeout)
     if rc == 0:
         return True, 'Đã tạo Restore Point "%s".' % desc
     msg = (out or "").strip()
@@ -1051,7 +1052,7 @@ def list_restore_points(runner=None):
     )
     rc, out = runner(
         [
-            "powershell",
+            _PS_EXE,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
@@ -1118,7 +1119,7 @@ def restore_to_point(seq, runner=None):
         runner = run_cmd
     ps = "Restore-Computer -RestorePoint %d -Confirm:$false -ErrorAction Stop" % n
     rc, out = runner(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+        [_PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
         timeout=180,
     )
     if rc != 0:
@@ -1860,7 +1861,7 @@ def _explorer_restart(runner=None):
         "Start-Sleep -Milliseconds 500; Start-Process explorer.exe"
     )
     return runner(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
         timeout=30,
     )
 
@@ -2140,7 +2141,7 @@ def undo_tweak(tid, runner=None, snap_path=None):
     if script:
         rc, _out = runner(
             [
-                "powershell",
+                _PS_EXE,
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -2166,7 +2167,7 @@ def run_tweak(tid, runner=None, log=None):
             timeout = op[2] if len(op) > 2 else 120
             rc, out = runner(
                 [
-                    "powershell",
+                    _PS_EXE,
                     "-NoProfile",
                     "-ExecutionPolicy",
                     "Bypass",
@@ -2277,7 +2278,7 @@ def run_tweak_action(aid, runner=None, log=None, temp_dirs=None, spawn=None):
         log("▶ Cấu hình NTP pool.ntp.org…", "n")
         rc, out = runner(
             [
-                "powershell",
+                _PS_EXE,
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -2356,7 +2357,7 @@ def list_efi_partitions(runner=None, sysdrive=None):
         "$_.DriveLetter,$_.Type,$_.DiskNumber,$_.PartitionNumber }"
     ) % sysdrive
     rc, out = runner(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        [_PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
         timeout=60,
     )
     if rc != 0:
@@ -4579,12 +4580,38 @@ def _bridge_emit_for(req_id):
 
 
 def _system32_exe(*parts):
-    """Đường dẫn exe hệ thống trong %SystemRoot%\\System32 (tránh PATH hijack)."""
-    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    """???ng d?n exe h? th?ng trong %SystemRoot%\\System32 (tr?nh PATH hijack)."""
+    root = os.environ.get("SystemRoot") or r"C:\\Windows"
     cand = os.path.join(root, "System32", *parts)
-    if os.path.isfile(cand):
-        return cand
-    return parts[-1]
+    if not os.path.isfile(cand):
+        raise RuntimeError("Kh?ng t?m th?y %s trong System32" % parts[-1])
+    return cand
+
+
+_PS_EXE = _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+def _path_is_reparse(path):
+    try:
+        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+        return attrs != 0xFFFFFFFF and bool(attrs & 0x400)
+    except Exception:
+        return False
+
+
+def _assert_no_reparse(path):
+    """Fail-closed n?u b?t k? th?nh ph?n t?n t?i n?o c?a path l? reparse point."""
+    p = os.path.abspath(str(path))
+    drive, rest = os.path.splitdrive(p)
+    cur = drive + os.sep
+    for part in rest.strip("\\/").split("\\"):
+        if not part:
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.lexists(cur) and _path_is_reparse(cur):
+            raise RuntimeError(
+                "???ng d?n ch?a reparse point/journal kh?ng an to?n: %s" % cur
+            )
 
 
 def _bridge_no_window():
@@ -5696,10 +5723,12 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
         except OSError:
             pass
         raise RuntimeError("SHA-256 gói cập nhật không khớp (%s)" % got[:16])
+    _assert_no_reparse(upd_dir)
     pkg_dir = os.path.join(upd_dir, "pkg")
     if os.path.isdir(pkg_dir):
         shutil.rmtree(pkg_dir, ignore_errors=True)
     os.makedirs(pkg_dir, exist_ok=True)
+    _assert_no_reparse(pkg_dir)
     try:
         zf = zipfile.ZipFile(zip_path)
     except Exception as exc:
@@ -5762,6 +5791,7 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
                 raise RuntimeError("Checksum file trong gói sai: %s" % rel)
             dest = os.path.join(pkg_dir, *rel.split("/"))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
+            _assert_no_reparse(os.path.dirname(dest))
             with open(dest, "wb") as f:
                 f.write(data)
     exe = os.path.join(pkg_dir, "Toolbox.exe")
@@ -5797,10 +5827,12 @@ def _update_kill_ps(target):
     return (
         "$p = Get-Process -Name '%s' -ErrorAction SilentlyContinue | "
         "Where-Object { $_.Path -eq '%s' } | Sort-Object StartTime -Descending | "
-        "Select-Object -First 1; if ($p) { Get-CimInstance Win32_Process | "
-        "Where-Object { $_.ParentProcessId -eq $p.Id } | ForEach-Object { "
-        "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
-        "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }"
+        "Select-Object -First 1; if ($p) { $all = Get-CimInstance Win32_Process; "
+        "$ids = @($p.Id); $changed = $true; while ($changed) { $changed = $false; "
+        "foreach ($proc in $all) { if (($ids -contains $proc.ParentProcessId) -and "
+        "($ids -notcontains $proc.ProcessId)) { $ids += $proc.ProcessId; $changed = $true } }; }; "
+        "foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }; "
+        "Start-Sleep -Milliseconds 800 }"
         % (proc_name, target_ps)
     )
 
@@ -6253,7 +6285,7 @@ def bridge_handle(req):
             # Fallback: WMI (cham nhung chinh xac, khong phu thuoc ngon ngu)
             rc, out, _err = _run_cmd(
                 [
-                    "powershell",
+                    _PS_EXE,
                     "-NoProfile",
                     "-Command",
                     "(Get-WmiObject SoftwareLicensingProduct "

@@ -23,6 +23,12 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+def _is_ps_call(argv):
+    return bool(argv) and (
+        argv[0] == "powershell" or str(argv[0]).lower().endswith("powershell.exe")
+    )
+
 SOURCE_ROOT = Path(os.environ.get("TOOLBOX_HOME", HERE.parents[1]))
 BACKEND = Path(os.environ.get("TOOLBOX_BACKEND", SOURCE_ROOT / "toolbox_backend.py"))
 if not BACKEND.exists():
@@ -95,7 +101,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.5", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.6", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -416,7 +422,7 @@ def main():
             "undo telemetry chạy registry + PowerShell undo",
             mod.undo_tweak("telemetry", runner=fake_runner, snap_path=snap_tel) is True
             and any(c[:2] == ["reg", "delete"] for c in calls)
-            and any(c[0] == "powershell" for c in calls),
+            and any(_is_ps_call(c) for c in calls),
         )
         calls.clear()
         snap_cls = Path(td) / "classicmenu.json"
@@ -430,14 +436,14 @@ def main():
             mod.undo_tweak("classicmenu", runner=fake_runner, snap_path=snap_cls)
             is True
             and len(calls) == 1
-            and calls[0][0] == "powershell",
+            and _is_ps_call(calls[0]),
         )
         calls.clear()
         ok(
             "run_tweak script op (classicmenu)",
             mod.run_tweak("classicmenu", runner=fake_runner) is True
             and len(calls) == 1
-            and calls[0][0] == "powershell"
+            and _is_ps_call(calls[0])
             and "86ca1aa0" in " ".join(calls[0]),
         )
         calls.clear()
@@ -453,7 +459,7 @@ def main():
             and len(data_vfx["entries"]) == 13
             and mod.undo_tweak("visfx", runner=fake_runner, snap_path=snap_vfx) is True
             and len(calls) == 14  # 13 reg add + 1 powershell refresh
-            and calls[-1][0] == "powershell",
+            and _is_ps_call(calls[-1]),
             f"calls={len(calls)}",
         )
         calls.clear()
@@ -475,7 +481,7 @@ def main():
         ai_cmd = " ".join(calls[0]) if calls else ""
         calls.clear()
         ai_ok = mod.undo_tweak("windowsai", runner=fake_runner, snap_path=snap_ai)
-        ai_ps = [" ".join(c) for c in calls if c and c[0] == "powershell"]
+        ai_ps = [" ".join(c) for c in calls if c and _is_ps_call(c)]
         ok(
             "undo windowsai chạy script khôi phục service/feature",
             ai_ok is True
@@ -537,7 +543,7 @@ def main():
         )
         calls.clear()
         hib_ok = mod.undo_tweak("hiber", runner=fake_runner, snap_path=snap_hib)
-        hib_ps = [" ".join(c) for c in calls if c and c[0] == "powershell"]
+        hib_ps = [" ".join(c) for c in calls if c and _is_ps_call(c)]
         ok(
             "undo hiber bật lại powercfg /hibernate on",
             hib_ok is True and any("/hibernate on" in x for x in hib_ps),
@@ -1284,7 +1290,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.5"
+            and v["data"]["version"] == "3.2.6"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1397,7 +1403,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.5" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.6" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
