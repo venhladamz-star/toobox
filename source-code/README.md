@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.8** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.9** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.8)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.9)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.8-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.9-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -56,16 +56,18 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `digest: sha256:...`; app so sánh version, tải exe mới, verify SHA-256 + chữ ký
   Authenticode (ghim thumbprint publisher, `update_signer.txt` / `TOOLBOX_UPDATE_SIGNER`),
   backup `Toolbox.exe.bak`, thay exe và tự rollback nếu bản mới không khởi động.
-- **Gói nhiều file (tùy chọn):** đính kèm thêm `Toolbox-update.zip` gồm `Toolbox.exe` và
-  `source-code/...` kèm `checksums.sha256` (mỗi dòng `<sha256>  <đường dẫn>`). App verify
-  từng file, chặn path traversal, giải nén rồi robocopy vào thư mục cài đặt.
+- **Gói nhiều file (tùy chọn):** đính kèm thêm `Toolbox-update.zip` gồm `Toolbox.exe`,
+  `source-code/...`, `checksums.sha256` (mỗi dòng `<sha256>  <đường dẫn>`),
+  `checksums.sha256.sig` (RSA-SHA256) và `signer.cer`. App verify chữ ký gói + thumbprint
+  ghim trước khi giải nén, verify từng file, chặn path traversal, rồi robocopy vào thư mục
+  cài đặt; URL cập nhật bắt buộc HTTPS (chỉ nới HTTP loopback khi test).
 - **Ghi chú:** backend/runtime/tools chỉ tự cập nhật khi có gói zip; không có gói thì chỉ
   thay `Toolbox.exe`. Chữ ký hiện là self-signed nên Windows vẫn có thể cảnh báo SmartScreen.
 - **Đổi nguồn cập nhật:** đặt `source-code\update_url.txt` hoặc biến môi trường
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.8)
+## Tính năng vận hành (v3.1.9)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -83,7 +85,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.8):**
+- **Giao diện & chuyển động (v3.1.9):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -136,6 +138,14 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
     có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
     version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
+  - **Audit v3.1.9 (vòng 8 — subagent):** bỏ asset Revo không chữ ký khỏi release/repo (repo chỉ
+    còn mã nguồn); VNU allowlist chặn backslash/userinfo/control/port xấu + frontend để backend
+    quyết định; `valid_update_script` nhận thêm `TMPDIR`; `_vnu_clear_session` xoá read-only đúng
+    và trả True khi profile sạch; `snapshot_tweak` giữ `old` gốc + ghi atomic; `activity` đặt
+    `EnableActivityFeed=0`; nâng timeout worst-case (run/undo tweaks 3600s, probe 600s, app_update/
+    office 1200s); GUI Popen (Edge/msconfig/cleanmgr) `DEVNULL` không giữ pipe; cap HTML VNU 10MB/
+    5000 lớp; `_safe_rel_path` chặn ký tự điều khiển; `verify_deno_zip` dùng `fetch_text`; CDP
+    loopback bỏ proxy; script update tự `rmdir` thư mục; docs/version 3.1.9.
   - **Audit v3.1.8 (vòng 7 — subagent):** watchdog timeout map đủ dài cho tác vụ nặng (run/undo
     tweaks/tweak_action 1800s, wu_clean 900s, restore 240–300s, probe 300s, vnu_login 450s…);
     cập nhật thư mục update random `ToolboxUpdate-*`, backend trả `script_sha256`, frontend băm

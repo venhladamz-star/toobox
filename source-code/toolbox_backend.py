@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.8"
+APP_VERSION = "3.1.9"
 
 
 class DummyStream(io.StringIO):
@@ -633,7 +633,11 @@ def verify_deno_zip(path, fetch_text=None):
     Không có checksum ở cả hai nguồn -> False (fail closed).
     """
     try:
-        digest = github_asset_digest("denoland/deno", "deno-x86_64-pc-windows-msvc.zip")
+        digest = github_asset_digest(
+            "denoland/deno",
+            "deno-x86_64-pc-windows-msvc.zip",
+            fetch_text=fetch_text,
+        )
     except Exception:
         digest = ""
     if not digest:
@@ -1549,7 +1553,7 @@ _TWEAK_OPS = {
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
                 "EnableActivityFeed",
                 "REG_DWORD",
-                1,
+                0,
             ),
             (
                 r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
@@ -2006,11 +2010,46 @@ def snapshot_tweak(tid, query=None, snap_path=None):
             {"path": path, "name": name, "type": typ, "value": str(value), "old": old}
         )
     data = {"tid": tid, "created": time.time(), "entries": entries}
+    target = os.fspath(snap_path or os.path.join(_snapshot_dir(), "%s.json" % tid))
+    existing = None
+    if os.path.isfile(target):
+        try:
+            with open(target, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                existing = loaded
+        except Exception:
+            existing = None
+    if existing is not None:
+        # Giữ nguyên 'old' gốc của lần snapshot đầu; chỉ bổ sung entry còn thiếu.
+        old_map = {}
+        for e in existing.get("entries") or []:
+            if isinstance(e, dict):
+                old_map[(str(e.get("path")), str(e.get("name")))] = e
+        merged = []
+        seen = set()
+        for e in entries:
+            key = (str(e.get("path")), str(e.get("name")))
+            merged.append(old_map.get(key, e))
+            seen.add(key)
+        for e in existing.get("entries") or []:
+            if isinstance(e, dict):
+                key = (str(e.get("path")), str(e.get("name")))
+                if key not in seen:
+                    merged.append(e)
+                    seen.add(key)
+        entries = merged
+        data = {
+            "tid": tid,
+            "created": existing.get("created", data["created"]),
+            "entries": entries,
+        }
     if entries or tid in _TWEAK_UNDO_PS or tid in _TWEAK_UNUNDOABLE:
-        target = snap_path or os.path.join(_snapshot_dir(), "%s.json" % tid)
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as f:
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, target)
     return data
 
 
@@ -2179,7 +2218,14 @@ def run_tweak_action(aid, runner=None, log=None, temp_dirs=None, spawn=None):
     """Các tác vụ một lần: disk_cleanup, temp_cleanup, ntp_pool, msconfig."""
     runner = runner or run_cmd
     log = log or (lambda text, tag="n": None)
-    spawn = spawn or (lambda argv: subprocess.Popen(argv))
+    spawn = spawn or (
+        lambda argv: subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    )
     if aid == "msconfig":
         try:
             spawn(["msconfig.exe"])
@@ -3708,9 +3754,9 @@ def _vnu_cdp_port(profile):
 
 
 def _vnu_cdp_targets(port, timeout=8):
-    with urllib.request.urlopen(
-        "http://127.0.0.1:%d/json/list" % port, timeout=timeout
-    ) as r:
+    # Bỏ qua proxy hệ thống (HTTP_PROXY) cho endpoint CDP loopback.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open("http://127.0.0.1:%d/json/list" % port, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
@@ -3769,9 +3815,19 @@ def _vnu_state_script():
 
 def _vnu_url_allowed(url):
     """Chỉ cho phép HTTPS thuộc vnu.edu.vn; loopback chỉ khi bật cờ test."""
+    raw = str(url or "").strip()
+    if not raw:
+        return False
+    # Chặn backslash (browser coi là '/'), ký tự điều khiển/khoảng trắng,
+    # userinfo '@' (tránh https://evil.com\@vnu.edu.vn bị urlparse hiểu nhầm host).
+    if "\\" in raw or "@" in raw or any(ord(ch) <= 32 for ch in raw):
+        return False
     try:
-        p = urllib.parse.urlparse(str(url or "").strip())
+        p = urllib.parse.urlparse(raw)
         host = (p.hostname or "").lower()
+        if p.username is not None or p.password is not None:
+            return False
+        _ = p.port  # port sai (chữ/âm) sẽ ném ValueError
     except Exception:
         return False
     if p.scheme == "https" and (host == "vnu.edu.vn" or host.endswith(".vnu.edu.vn")):
@@ -4017,9 +4073,8 @@ def _vnu_has_cookie_file(profile):
 
 
 def _vnu_clear_session(profile=None):
-    """Xoá phiên đã lưu. Trả True chỉ khi có cookie và xoá thành công."""
+    """Xoá phiên đã lưu. Trả True khi thư mục profile đã xoá sạch."""
     profile = profile or _vnu_profile_dir()
-    had_cookie = os.path.isdir(profile) and _vnu_has_cookie_file(profile)
     if os.path.isdir(profile):
         # terminate() là async: phải ĐỢI browser thoát rồi mới rmtree, nếu không
         # Edge còn giữ Lockfile/Cookies -> xoá một nửa mà vẫn báo thành công.
@@ -4030,12 +4085,14 @@ def _vnu_clear_session(profile=None):
             except Exception:
                 pass
         for _ in range(8):
+            _vnu_clear_attrs(profile)
             shutil.rmtree(profile, ignore_errors=True)
             if not os.path.isdir(profile):
                 break
             time.sleep(0.25)
     _vnu_purge_temp_profiles()
-    return bool(had_cookie) and not os.path.isdir(profile)
+    # Trả True khi thư mục profile đã xoá sạch (kể cả trước đó chưa có cookie).
+    return not os.path.isdir(profile)
 
 
 def _vnu_launch_browser(exe, args, log=None, admin=False):
@@ -4047,7 +4104,12 @@ def _vnu_launch_browser(exe, args, log=None, admin=False):
     """
     if log and admin:
         log("Toolbox dang chay quyen Admin; Edge se tu ha quyen khi mo.")
-    return subprocess.Popen([exe] + args)
+    return subprocess.Popen(
+        [exe] + args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
 
 _VNU_SUBMIT_MAX = 3  # số lần thử gửi form (máy chủ quá tải lúc cao điểm)
@@ -5008,9 +5070,21 @@ def _bridge_vnu_import(a, emit):
         emit({"event": "done", "ok": False, "error": "Không tìm thấy file HTML"})
         return
     try:
+        if os.path.getsize(path) > 10 * 1024 * 1024:
+            emit(
+                {
+                    "event": "done",
+                    "ok": False,
+                    "error": "File HTML quá lớn (>10 MB) — hãy lưu lại trang hoặc dùng file nhỏ hơn.",
+                }
+            )
+            return
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             html = f.read()
         records, warnings = vnu_parse_class_table(html)
+        if len(records) > 5000:
+            warnings.append("File có hơn 5000 lớp — chỉ đọc 5000 lớp đầu.")
+            records = records[:5000]
         for w in warnings:
             emit({"event": "line", "text": str(w)})
         if not records:
@@ -5383,7 +5457,12 @@ def _safe_rel_path(name):
     reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     for p in parts:
         # Chặn '..', Windows trailing dot/space, ký tự cấm/ADS, tên thiết bị.
-        if p == ".." or p.endswith((".", " ")) or any(ch in p for ch in ':"<>|?*\x00'):
+        if (
+            p == ".."
+            or p.endswith((".", " "))
+            or any(ch in p for ch in ':"<>|?*')
+            or any(ord(ch) < 32 for ch in p)
+        ):
             return ""
         base = p.rstrip(" .").split(".", 1)[0].strip(" ").upper()
         if base in reserved or re.fullmatch(r"(COM|LPT)[0-9¹²³]", base):
@@ -5586,7 +5665,10 @@ def stage_update(manifest, pid=None):
             lines.append('if exist "%s" rmdir /S /Q "%s" 2>nul' % (src_bak, src_bak))
         # Tự xoá script kiểu `(goto)` để cmd không báo "batch file cannot be found"
         # (del "%~f0" rồi còn dòng sau làm cmd trả mã 1).
-        lines += ['(goto) 2>nul & del "%~f0" >nul 2>&1', ":rollback"]
+        lines += [
+            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+            ":rollback",
+        ]
         lines += [
             'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
             % (target, target, target),
@@ -5606,7 +5688,7 @@ def stage_update(manifest, pid=None):
         lines += cleanup_lines
         lines += [
             'start "" "%s"' % target,
-            '(goto) 2>nul & del "%~f0" >nul 2>&1',
+            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ]
         body = "\r\n".join(lines) + "\r\n"
         # UTF-8 + chcp 65001 để đường dẫn có dấu tiếng Việt không bị thay '?'.
@@ -5673,14 +5755,14 @@ def stage_update(manifest, pid=None):
         "goto verify_start",
         ":verify_ok",
         'del /Q "%s" 2>nul' % tmp_exe,
-        '(goto) 2>nul & del "%~f0" >nul 2>&1',
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ":rollback",
         'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
         % (target, target, target),
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'start "" "%s"' % target,
-        '(goto) 2>nul & del "%~f0" >nul 2>&1',
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
     ]
     body = "\r\n".join(lines) + "\r\n"
     with open(script, "w", encoding="utf-8", newline="") as f:

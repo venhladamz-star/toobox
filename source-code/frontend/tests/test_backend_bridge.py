@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.8", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.9", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -609,6 +609,45 @@ def main():
             vu_bad.get("ok") is False and vu_http.get("ok") is False,
             str((vu_bad, vu_http)),
         )
+        ok(
+            "_vnu_url_allowed chặn backslash/userinfo/control/port xấu",
+            all(
+                mod._vnu_url_allowed(x) is False
+                for x in [
+                    "https://evil.com\\@vnu.edu.vn/x",
+                    "https://vnu.edu.vn@evil.com/x",
+                    "https://vnu.edu.vn:bad/x",
+                    "https://vnu.edu.vn/\x01",
+                    "https://evil.com/vnu.edu.vn",
+                ]
+            ),
+        )
+        snap_keep = Path(td) / "keep.json"
+        mod.snapshot_tweak(
+            "menu",
+            query=lambda p, n: {"exists": True, "type": "REG_SZ", "value": "first"},
+            snap_path=snap_keep,
+        )
+        mod.snapshot_tweak(
+            "menu",
+            query=lambda p, n: {"exists": True, "type": "REG_SZ", "value": "second"},
+            snap_path=snap_keep,
+        )
+        kept = json.loads(snap_keep.read_text(encoding="utf-8"))
+        ok(
+            "snapshot_tweak giữ old gốc khi apply lần 2",
+            bool(kept.get("entries"))
+            and all(e["old"].get("value") == "first" for e in kept["entries"]),
+        )
+        act_ops = [op[1] for op in mod.tweak_ops("activity") if op[0] == "run"]
+        ok(
+            "activity tweak đặt EnableActivityFeed=0",
+            any(
+                "EnableActivityFeed" in a and "/d" in a and a[a.index("/d") + 1] == "0"
+                for a in act_ops
+            ),
+            str(act_ops[:2]),
+        )
         oh_dir = Path(td) / "ohook"
         (oh_dir / "Office16").mkdir(parents=True)
         (oh_dir / "Office16" / "sppc.dll").write_bytes(b"MZ" + b"x" * 100)
@@ -1086,7 +1125,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.8"
+            and v["data"]["version"] == "3.1.9"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1199,7 +1238,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.8" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.9" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.8";
+const APP_VERSION: &str = "3.1.9";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -323,6 +323,12 @@ fn sha256_hex(data: &[u8]) -> String {
     h.iter().map(|x| format!("{x:08x}")).collect()
 }
 
+fn vnu_html_ok(path: &str) -> bool {
+    std::fs::metadata(path)
+        .map(|m| m.is_file() && m.len() <= 10 * 1024 * 1024)
+        .unwrap_or(false)
+}
+
 fn valid_update_script(path: &str, expected_sha: &str) -> bool {
     let Ok(real) = std::fs::canonicalize(Path::new(path)) else {
         return false;
@@ -351,6 +357,7 @@ fn valid_update_script(path: &str, expected_sha: &str) -> bool {
         Some(std::env::temp_dir()),
         std::env::var_os("TEMP").map(PathBuf::from),
         std::env::var_os("TMP").map(PathBuf::from),
+        std::env::var_os("TMPDIR").map(PathBuf::from),
     ]
     .into_iter()
     .flatten()
@@ -377,10 +384,10 @@ fn pending_timeout_secs(pending: Option<&str>) -> Option<u64> {
     match pending {
         Some("download_start") => None,
         Some("app_download") => Some(950),
-        Some("office_download") => Some(750),
-        Some("app_update") => Some(750),
+        Some("office_download") => Some(1200),
+        Some("app_update") => Some(1200),
         Some("activate") => Some(620),
-        Some("probe") => Some(300),
+        Some("probe") => Some(600),
         Some("vnu_login") => Some(450),
         Some("vnu_import_table") => Some(60),
         Some("check_update_info") => Some(30),
@@ -388,7 +395,7 @@ fn pending_timeout_secs(pending: Option<&str>) -> Option<u64> {
         Some("restore_point_apply") => Some(240),
         Some("wu_clean") => Some(900),
         Some("efi_scan") | Some("efi_hide") => Some(300),
-        Some("run_tweaks") | Some("undo_tweaks") | Some("tweak_action") => Some(1800),
+        Some("run_tweaks") | Some("undo_tweaks") | Some("tweak_action") => Some(3600),
         _ => Some(300),
     }
 }
@@ -2999,22 +3006,9 @@ impl App {
                 }
             }
             Message::VnuOpen => {
-                let u = self.vnu_url.trim().to_lowercase();
-                let host = u
-                    .strip_prefix("https://")
-                    .and_then(|r| r.split('/').next())
-                    .and_then(|a| a.split(':').next())
-                    .unwrap_or("");
-                if host == "vnu.edu.vn" || host.ends_with(".vnu.edu.vn") {
-                    self.start_backend("vnu_open_url", json!({"url": self.vnu_url.trim()}));
-                } else {
-                    self.push_log("⚠ Chỉ mở được URL HTTPS thuộc vnu.edu.vn.");
-                    self.toast(
-                        ToastKind::Warn,
-                        "VNU",
-                        "URL phải là HTTPS thuộc vnu.edu.vn.",
-                    );
-                }
+                // Backend là nơi duy nhất validate host/scheme (tránh parser
+                // frontend lệch với backend); lỗi sẽ được surface qua toast.
+                self.start_backend("vnu_open_url", json!({"url": self.vnu_url.trim()}));
             }
             Message::VnuClear => {
                 if self.start_backend("vnu_clear_session", json!({})) {
@@ -3040,7 +3034,14 @@ impl App {
             Message::VnuHtmlPicked(opt) => {
                 if let Some(path) = opt {
                     self.vnu_html_path = path.clone();
-                    if self.start_backend("vnu_import_table", json!({"path": path})) {
+                    if !vnu_html_ok(&path) {
+                        self.push_log("⚠ File HTML không hợp lệ hoặc quá lớn (>10 MB).");
+                        self.toast(
+                            ToastKind::Warn,
+                            "Bảng lớp VNU",
+                            "File HTML phải ≤ 10 MB.",
+                        );
+                    } else if self.start_backend("vnu_import_table", json!({"path": path})) {
                         self.progress = 0.0;
                         self.detail = "Đang đọc bảng lớp…".into();
                         self.push_log("▶ Đọc bảng lớp từ file HTML…");
@@ -3051,10 +3052,17 @@ impl App {
                 let path = self.vnu_html_path.trim().to_string();
                 if path.is_empty() {
                     self.push_log("⚠ Nhập đường dẫn file HTML bảng lớp.");
+                } else if !vnu_html_ok(&path) {
+                    self.push_log("⚠ File HTML không tồn tại hoặc quá lớn (>10 MB).");
+                    self.toast(
+                        ToastKind::Warn,
+                        "Bảng lớp VNU",
+                        "File HTML phải tồn tại và ≤ 10 MB.",
+                    );
                 } else if self.start_backend("vnu_import_table", json!({"path": path})) {
                     self.progress = 0.0;
                     self.detail = "Đang đọc bảng lớp…".into();
-                    self.push_log("▶ Đọc bảng lớp từ file HTML…");
+                    self.push_log("▶ Đọc bảng lớp từ HTML…");
                 }
             }
             Message::ElevateAdmin => {
