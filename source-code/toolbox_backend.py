@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.9"
+APP_VERSION = "3.1.10"
 
 
 class DummyStream(io.StringIO):
@@ -427,13 +427,19 @@ def _http_get_text(url, headers=None):
 
 def _validate_app_download_url(url, ref_url):
     """URL tải phải là http/https, không downgrade từ trang https, cùng miền nguồn."""
+    raw = str(url or "").strip()
+    if not raw or "\\" in raw or "@" in raw or any(ord(ch) <= 32 for ch in raw):
+        raise AppSourceError("URL tải không hợp lệ: %s" % url)
     try:
-        p = urllib.parse.urlparse(str(url or ""))
+        p = urllib.parse.urlparse(raw)
         rp = urllib.parse.urlparse(str(ref_url or ""))
         host = (p.hostname or "").lower()
         ref_host = (rp.hostname or "").lower()
+        if p.username is not None or p.password is not None:
+            raise ValueError("userinfo")
+        _ = p.port
     except Exception:
-        raise AppSourceError("URL tải không hợp lệ")
+        raise AppSourceError("URL tải không hợp lệ: %s" % url)
     if p.scheme not in ("http", "https") or not host:
         raise AppSourceError("URL tải không hợp lệ: %s" % url)
     if rp.scheme == "https" and p.scheme != "https":
@@ -1977,7 +1983,21 @@ def _reg_query_value(path, name, runner=None):
         low = (out or "").lower()
         if low.startswith("timeout") or "timed out" in low or low.startswith("quá hạn"):
             return {"exists": None, "error": "timeout"}
-        return {"exists": False}
+        # Chỉ 'không tồn tại' khi rc=1 và output đúng thông báo not found;
+        # Access denied / lỗi khác → None để undo không xoá nhầm giá trị thật.
+        not_found = any(
+            s in low
+            for s in (
+                "unable to find",
+                "not found",
+                "cannot find",
+                "không tìm thấy",
+                "không tồn tại",
+            )
+        )
+        if rc == 1 and not_found:
+            return {"exists": False}
+        return {"exists": None, "error": (out or "").strip()[:200]}
     for line in (out or "").splitlines():
         m = re.match(r"^\s*(.+?)\s+(REG_[A-Z_]+)(?:\s+(.*))?$", line)
         if m:
@@ -3841,6 +3861,15 @@ def _vnu_url_allowed(url):
     return False
 
 
+def _vnu_url_intermediate(url):
+    """Trang trung gian của trình duyệt (about:blank/edge://newtab…) khi chưa commit."""
+    try:
+        p = urllib.parse.urlparse(str(url or "").strip())
+        return p.scheme.lower() in ("about", "edge", "chrome", "devtools")
+    except Exception:
+        return False
+
+
 def vnu_classify_login_state(state):
     """Trạng thái trang -> (status, chi tiết).
 
@@ -3858,7 +3887,10 @@ def vnu_classify_login_state(state):
         return "unknown", err
     if "url" not in state:
         return "unknown", ""
-    if str(state.get("url") or "").strip() and not _vnu_url_allowed(state.get("url")):
+    raw_u = str(state.get("url") or "").strip()
+    if raw_u and _vnu_url_intermediate(raw_u):
+        return "unknown", ""
+    if raw_u and not _vnu_url_allowed(raw_u):
         return "blocked_domain", ""
     if state.get("readyState") == "loading":
         return "unknown", ""
@@ -4064,14 +4096,6 @@ def vnu_pace(attempt, rng=None):
     return float(_VNU_SUBMIT_BACKOFF[min(attempt - 1, len(_VNU_SUBMIT_BACKOFF) - 1)])
 
 
-def _vnu_has_cookie_file(profile):
-    """Cookie Edge nằm ở Default/Network/Cookies (hoặc Default/Cookies cũ)."""
-    for rel in (("Default", "Network", "Cookies"), ("Default", "Cookies")):
-        if os.path.isfile(os.path.join(profile, *rel)):
-            return True
-    return False
-
-
 def _vnu_clear_session(profile=None):
     """Xoá phiên đã lưu. Trả True khi thư mục profile đã xoá sạch."""
     profile = profile or _vnu_profile_dir()
@@ -4261,9 +4285,8 @@ def vnu_auto_login(
             except Exception:
                 time.sleep(0.5)
                 continue
-            if str(state.get("url") or "").strip() and not _vnu_url_allowed(
-                state.get("url")
-            ):
+            _u0 = str(state.get("url") or "").strip()
+            if _u0 and not _vnu_url_allowed(_u0) and not _vnu_url_intermediate(_u0):
                 _log(
                     "Trang đăng nhập chuyển hướng ra ngoài vnu.edu.vn — dừng để bảo vệ mật khẩu."
                 )
@@ -4310,9 +4333,8 @@ def vnu_auto_login(
             except Exception:
                 time.sleep(1)
                 continue
-            if str(state.get("url") or "").strip() and not _vnu_url_allowed(
-                state.get("url")
-            ):
+            _u1 = str(state.get("url") or "").strip()
+            if _u1 and not _vnu_url_allowed(_u1) and not _vnu_url_intermediate(_u1):
                 status = "blocked_domain"
             else:
                 status, detail = vnu_classify_login_state(state)
@@ -5833,6 +5855,16 @@ def _bridge_update(a, emit):
             }
         )
     except Exception as exc:
+        # Dọn thư mục stage tạm nếu tải/verify lỗi giữa chừng.
+        try:
+            for name in os.listdir(tempfile.gettempdir()):
+                if name.startswith("ToolboxUpdate-"):
+                    shutil.rmtree(
+                        os.path.join(tempfile.gettempdir(), name),
+                        ignore_errors=True,
+                    )
+        except Exception:
+            pass
         emit({"event": "done", "ok": False, "error": str(exc)})
 
 

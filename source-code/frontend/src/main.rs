@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.9";
+const APP_VERSION: &str = "3.1.10";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -444,7 +444,7 @@ struct PaletteCmd {
     keywords: &'static str,
 }
 
-const PALETTE_CMDS: [PaletteCmd; 16] = [
+const PALETTE_CMDS: [PaletteCmd; 25] = [
     PaletteCmd { id: "tab0", group: "Đi tới", title: "Tải Nhạc / Video", keys: "Ctrl+1", keywords: "download nhac video tai link" },
     PaletteCmd { id: "tab1", group: "Đi tới", title: "Tải Ứng Dụng", keys: "Ctrl+2", keywords: "app ung dung tai" },
     PaletteCmd { id: "tab2", group: "Đi tới", title: "Kích Hoạt Windows / Office", keys: "Ctrl+3", keywords: "activate kich hoat windows office mas" },
@@ -460,6 +460,15 @@ const PALETTE_CMDS: [PaletteCmd; 16] = [
     PaletteCmd { id: "refresh_restore", group: "Tiện ích", title: "Tải lại điểm khôi phục", keys: "", keywords: "restore point khoi phuc diem" },
     PaletteCmd { id: "reload_backend", group: "Tiện ích", title: "Kiểm tra lại backend & trạng thái", keys: "", keywords: "backend ping status trang thai kiem tra" },
     PaletteCmd { id: "force_quit", group: "Trợ giúp", title: "Thoát ngay (buộc) — dùng khi backend treo", keys: "", keywords: "force quit thoat ngay buoc kill treo" },
+    PaletteCmd { id: "start_download", group: "Hành động", title: "Bắt đầu tải link hiện tại", keys: "", keywords: "start download bat dau tai link" },
+    PaletteCmd { id: "open_downloads", group: "Hành động", title: "Mở thư mục tải", keys: "", keywords: "open downloads thu muc tai" },
+    PaletteCmd { id: "vnu_login", group: "Hành động", title: "Đăng nhập VNU", keys: "", keywords: "vnu login dang nhap hoc" },
+    PaletteCmd { id: "vnu_open", group: "Hành động", title: "Mở trang đăng nhập VNU", keys: "", keywords: "vnu open mo trang dang nhap" },
+    PaletteCmd { id: "apply_tweaks", group: "Hành động", title: "Tối ưu an toàn", keys: "", keywords: "apply tweaks toi uu an toan" },
+    PaletteCmd { id: "undo_tweaks", group: "Hành động", title: "Hoàn tác tweak", keys: "", keywords: "undo tweaks hoan tac" },
+    PaletteCmd { id: "refresh_status", group: "Hành động", title: "Kiểm tra lại bản quyền Windows/Office", keys: "", keywords: "refresh status kiem tra ban quyen windows office" },
+    PaletteCmd { id: "confirm_yes", group: "Hành động", title: "Xác nhận thao tác đang chờ", keys: "", keywords: "confirm yes xac nhan dong y" },
+    PaletteCmd { id: "confirm_no", group: "Hành động", title: "Huỷ thao tác đang chờ", keys: "", keywords: "confirm no huy thao tac" },
     PaletteCmd { id: "close", group: "Trợ giúp", title: "Đóng bảng lệnh", keys: "Esc", keywords: "close dong thoat bang lenh" },
 ];
 
@@ -1070,6 +1079,33 @@ impl App {
                 } else {
                     self.toast(ToastKind::Warn, "Backend", "Đang có tác vụ chạy — thử lại sau.");
                 }
+            }
+            "start_download" => {
+                let _ = self.update(Message::StartDownload);
+            }
+            "open_downloads" => {
+                let _ = self.update(Message::OpenDownloads);
+            }
+            "vnu_login" => {
+                let _ = self.update(Message::VnuLogin);
+            }
+            "vnu_open" => {
+                let _ = self.update(Message::VnuOpen);
+            }
+            "apply_tweaks" => {
+                let _ = self.update(Message::ApplyTweaks);
+            }
+            "undo_tweaks" => {
+                let _ = self.update(Message::UndoTweaks);
+            }
+            "refresh_status" => {
+                let _ = self.update(Message::RefreshStatus);
+            }
+            "confirm_yes" => {
+                let _ = self.update(Message::ConfirmYes);
+            }
+            "confirm_no" => {
+                let _ = self.update(Message::ConfirmNo);
             }
             "force_quit" => {
                 self.save_settings();
@@ -1715,6 +1751,10 @@ impl App {
                         // Danh sách điểm khôi phục đã cũ → lần sau mở tab 3 sẽ tải lại.
                         self.restore_loaded = false;
                     }
+                    if pending == Some("vnu_login") {
+                        // Không giữ mật khẩu trong RAM sau khi đăng nhập xong.
+                        self.vnu_pw.clear();
+                    }
                     if pending == Some("download_start") {
                         self.retry_attempt = 0;
                         self.retry_due = None;
@@ -1809,6 +1849,8 @@ impl App {
                                 | Some("activate")
                                 | Some("restore_point")
                                 | Some("restore_point_apply")
+                                | Some("vnu_login")
+                                | Some("vnu_import_table")
                         ) {
                             let short: String = err.chars().take(120).collect();
                             self.toast(ToastKind::Error, "Có lỗi", short);
@@ -2044,6 +2086,7 @@ impl App {
             }
             Some("vnu_clear_session") => {
                 if data["ok"].as_bool().unwrap_or(false) {
+                    self.vnu_pw.clear();
                     self.push_log("✓ Đã xoá phiên đăng nhập VNU.");
                 } else {
                     self.push_log("⚠ Không xoá được phiên VNU.");
@@ -2278,6 +2321,10 @@ impl App {
             }
             let was_cancel =
                 self.cancelling_download && finished == Some("download_start");
+            if finished != Some("download_start") {
+                // Không để panel "Sẵn sàng" kèm 100% sau VNU/tweaks/activate.
+                self.progress = 0.0;
+            }
             self.busy = false;
             self.busy_since = None;
             self.watchdog_tries = 0;
@@ -5483,7 +5530,12 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
             let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
             if h.is_null() {
                 all_ok = false;
-                break;
+                // Resume: tiếp tục resume các PID còn lại, không bỏ dở khiến
+                // tiến trình con khác bị treo vĩnh viễn.
+                if pause {
+                    break;
+                }
+                continue;
             }
             let status = if pause {
                 NtSuspendProcess(h)
@@ -5493,7 +5545,10 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
             CloseHandle(h);
             if status != 0 {
                 all_ok = false;
-                break;
+                if pause {
+                    break;
+                }
+                continue;
             }
             if pause {
                 suspended.push(pid);
@@ -6089,6 +6144,83 @@ struct WinGeom {
     h: u32,
 }
 
+#[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
+struct MonitorInfo {
+    cb_size: u32,
+    rc_monitor: WinRect,
+    rc_work: WinRect,
+    dw_flags: u32,
+}
+
+fn logical_work_area_at(px: i32, py: i32) -> Option<WinRect> {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MonitorFromPoint(pt: WinPoint, flags: u32) -> *mut std::ffi::c_void;
+        fn GetMonitorInfoW(hmon: *mut std::ffi::c_void, mi: *mut MonitorInfo) -> i32;
+    }
+    #[link(name = "shcore")]
+    unsafe extern "system" {
+        fn GetDpiForMonitor(
+            hmon: *mut std::ffi::c_void,
+            dpi_type: i32,
+            dpi_x: *mut u32,
+            dpi_y: *mut u32,
+        ) -> i32;
+    }
+    let mon = unsafe {
+        MonitorFromPoint(
+            WinPoint { x: px, y: py },
+            0, // MONITOR_DEFAULTTONULL
+        )
+    };
+    if mon.is_null() {
+        return None;
+    }
+    let mut mi = MonitorInfo {
+        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+        rc_monitor: WinRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        rc_work: WinRect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        dw_flags: 0,
+    };
+    if unsafe { GetMonitorInfoW(mon, &mut mi) } == 0 {
+        return None;
+    }
+    let rc = mi.rc_work;
+    if rc.right <= rc.left || rc.bottom <= rc.top {
+        return None;
+    }
+    let mut dx: u32 = 0;
+    let mut dy: u32 = 0;
+    let dpi = if unsafe { GetDpiForMonitor(mon, 0, &mut dx, &mut dy) } == 0 && dx >= 96 {
+        dx
+    } else {
+        unsafe { GetDpiForSystem() }
+    };
+    let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+    Some(WinRect {
+        left: (rc.left as f32 / scale).round() as i32,
+        top: (rc.top as f32 / scale).round() as i32,
+        right: (rc.right as f32 / scale).round() as i32,
+        bottom: (rc.bottom as f32 / scale).round() as i32,
+    })
+}
+
 fn logical_work_area() -> WinRect {
     let mut rc = WinRect {
         left: 0,
@@ -6148,7 +6280,14 @@ fn load_window_geometry() -> (f32, f32, iced::window::Position) {
         }
         _ => None,
     };
-    let work = logical_work_area();
+    // Chọn work area theo màn hình chứa vị trí đã lưu (hỗ trợ multi-monitor,
+    // kể cả tọa độ âm); nếu điểm không thuộc màn hình nào → về màn hình chính.
+    let work = match saved_pos {
+        Some((x, y)) => {
+            logical_work_area_at(x + raw_w / 2, y + raw_h / 2).unwrap_or_else(logical_work_area)
+        }
+        None => logical_work_area(),
+    };
     let work_w = work.right - work.left;
     let work_h = work.bottom - work.top;
     let w = raw_w.clamp(MIN_WIN_W.min(work_w), work_w.max(MIN_WIN_W));

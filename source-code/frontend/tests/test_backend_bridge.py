@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.9", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.10", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -622,6 +622,47 @@ def main():
                 ]
             ),
         )
+        ok(
+            "VNU about:blank/edge:// là trạng thái trung gian (không blocked oan)",
+            mod.vnu_classify_login_state(
+                {
+                    "url": "about:blank",
+                    "readyState": "loading",
+                    "hasLoginForm": False,
+                }
+            )[0]
+            == "unknown"
+            and mod.vnu_classify_login_state(
+                {
+                    "url": "edge://newtab/",
+                    "readyState": "complete",
+                    "hasLoginForm": False,
+                }
+            )[0]
+            == "unknown",
+        )
+        denied = mod._reg_query_value(
+            r"HKCU\Software\ToolboxTest",
+            "X",
+            runner=lambda argv, timeout=60: (1, "ERROR: Access is denied."),
+        )
+        ok(
+            "_reg_query_value Access denied → exists None (không đoán không tồn tại)",
+            denied.get("exists") is None,
+            str(denied),
+        )
+        app_url_bad = False
+        try:
+            mod._validate_app_download_url(
+                "https://evil.com\\@www.videolan.org/x.exe",
+                "https://www.videolan.org/vlc/",
+            )
+        except mod.AppSourceError:
+            app_url_bad = True
+        ok(
+            "_validate_app_download_url chặn backslash/userinfo",
+            app_url_bad,
+        )
         snap_keep = Path(td) / "keep.json"
         mod.snapshot_tweak(
             "menu",
@@ -1125,7 +1166,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.9"
+            and v["data"]["version"] == "3.1.10"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1238,7 +1279,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.9" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.10" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
