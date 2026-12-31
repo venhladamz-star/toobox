@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.5"
+APP_VERSION = "3.1.6"
 
 
 class DummyStream(io.StringIO):
@@ -134,7 +134,9 @@ def find_ohook_sppc(office_paths=None, sig_check=None):
                 sig = sig_check(cand)
             except Exception:
                 sig = "Unknown"
-            if sig != "Valid":
+            # Chỉ nhận trạng thái chữ ký invalid tường minh (dll bị thay/modified);
+            # Unknown/UnknownError (PowerShell lỗi/timeout) không được coi là Ohook.
+            if sig not in ("Valid", "Unknown", "UnknownError", ""):
                 return cand
     return ""
 
@@ -935,12 +937,8 @@ def download_apps(
         try:
             fetch(url, app.get("headers"), dest, on_chunk)
         except Exception as e:
-            # File dở phải xoá: nếu không lượt sau sẽ thấy "đã có file" và dùng lại bản hỏng
-            try:
-                if os.path.exists(dest):
-                    os.remove(dest)
-            except OSError:
-                pass
+            # _fetch_to_file ghi .part và tự dọn khi lỗi; KHÔNG xoá dest cũ để
+            # offline vẫn giữ được bản cài đang có (chỉ tải lại khi sidecar lệch).
             log("❌ %s — lỗi tải: %s" % (name, e), "danger")
             res["failed"].append((app["key"], str(e)))
             continue
@@ -1344,6 +1342,11 @@ Start-Sleep -Milliseconds 400
 Start-Process explorer.exe
 Write-Output "Removed widgets"
 exit 0
+"""
+
+_PS_HIBER_ON = r"""
+& powercfg.exe /hibernate on
+exit $LASTEXITCODE
 """
 
 _PS_TELEMETRY_ON = r"""
@@ -1773,6 +1776,7 @@ _TWEAK_OPS = {
 }
 
 _TWEAK_UNDO_PS = {
+    "hiber": _PS_HIBER_ON,
     "telemetry": _PS_TELEMETRY_OFF,
     "darkmode": _PS_REFRESH,
     "visfx": _PS_REFRESH,
@@ -1982,6 +1986,23 @@ def has_tweak_snapshot(tid):
     return os.path.isfile(os.path.join(_snapshot_dir(), "%s.json" % tid))
 
 
+def _reg_delete_is_noop(argv, rc, out):
+    """reg delete giá trị vốn không tồn tại (rc=1 + unable to find) coi là no-op OK."""
+    if rc == 0:
+        return True
+    if (
+        len(argv) >= 2
+        and str(argv[0]).lower() == "reg"
+        and str(argv[1]).lower() == "delete"
+    ):
+        low = (out or "").lower()
+        return any(
+            s in low
+            for s in ("unable to find", "không tìm thấy", "not found", "không tồn tại")
+        )
+    return False
+
+
 def undo_tweak(tid, runner=None, snap_path=None):
     """Khôi phục registry từ snapshot + chạy script undo riêng (nếu có). True nếu mọi lệnh rc=0."""
     runner = runner or run_cmd
@@ -2018,7 +2039,7 @@ def undo_tweak(tid, runner=None, snap_path=None):
         else:
             argv = ["reg", "delete", entry["path"], "/v", entry["name"], "/f"]
         rc, _out = runner(argv, timeout=60)
-        if rc != 0:
+        if not _reg_delete_is_noop(argv, rc, _out):
             ok = False
     script = _TWEAK_UNDO_PS.get(tid)
     if script:
@@ -2071,7 +2092,7 @@ def run_tweak(tid, runner=None, log=None):
         argv = op[1]
         timeout = op[2] if len(op) > 2 else 60
         rc, out = runner(argv, timeout=timeout)
-        if rc == 0:
+        if _reg_delete_is_noop(argv, rc, out):
             log("   ✓ %s" % " ".join(str(x) for x in argv), "ok")
         else:
             ok = False
@@ -4435,6 +4456,33 @@ class _BridgeAppAdapter:
         self._emit({"event": "line", "text": str(text).rstrip()})
 
 
+def _kill_process_tree(proc):
+    """Kill cả cây tiến trình (yt-dlp + ffmpeg/aria2c, installer + con) trên Windows."""
+    if proc is None:
+        return
+    pid = getattr(proc, "pid", None)
+    try:
+        if os.name == "nt" and pid:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=_bridge_no_window(),
+            )
+        else:
+            proc.kill()
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+
+
 def _bridge_download(a, emit):
     paths = get_toolbox_paths()
     url = str(a.get("url", "")).strip()
@@ -4618,16 +4666,9 @@ def _bridge_download(a, emit):
                     emit({"event": "line", "text": line[:300]})
             rc = p.wait()
         finally:
-            # Lỗi giữa chừng (emit/huỷ/exception) → không để yt-dlp mồ côi.
-            if p is not None and p.poll() is None:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
-                try:
-                    p.wait(timeout=5)
-                except Exception:
-                    pass
+            # Lỗi giữa chừng (emit/huỷ/exception) → kill cả cây, không để yt-dlp/ffmpeg mồ côi.
+            if p is not None and getattr(p, "poll", lambda: 0)() is None:
+                _kill_process_tree(p)
         if rc == 0:
             emit({"event": "progress", "pct": 100.0})
             emit({"event": "line", "text": "Hoàn tất: " + (out_file or folder)})
@@ -4685,10 +4726,25 @@ def _bridge_app_download(a, emit):
                         if app["key"] in res["ok"]:
                             res["ok"].remove(app["key"])
                         continue
+                    # Đổi tên bản cũ sang tên tạm rồi mới thay bản mới; nếu replace
+                    # lỗi thì khôi phục bản cũ (không xoá dở dang bản portable cũ).
+                    old_dir = ""
                     if os.path.isdir(xdir):
-                        shutil.rmtree(xdir, ignore_errors=True)
-                    os.replace(tmpdir, xdir)
+                        old_dir = xdir + ".old-" + os.urandom(3).hex()
+                        os.replace(xdir, old_dir)
+                    try:
+                        os.replace(tmpdir, xdir)
+                    except Exception:
+                        if (
+                            old_dir
+                            and os.path.isdir(old_dir)
+                            and not os.path.exists(xdir)
+                        ):
+                            os.replace(old_dir, xdir)
+                        raise
                     tmpdir = ""
+                    if old_dir:
+                        shutil.rmtree(old_dir, ignore_errors=True)
                     target = os.path.join(xdir, rel_run)
                     on_log(
                         "• %s là bản portable — giải nén và mở trực tiếp (không có wizard)."
@@ -4730,18 +4786,27 @@ def _bridge_app_download(a, emit):
                 cmd = (
                     ["msiexec", "/i", path] if path.lower().endswith(".msi") else [path]
                 )
-                proc = subprocess.Popen(cmd)
+                # Không cho installer thừa hưởng pipe stdout/stderr của bridge:
+                # nếu installer treo, bridge vẫn không bị giữ pipe và dễ dọn hơn.
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 try:
                     proc.wait(timeout=900)
                 except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=5)
-                    except Exception:
-                        pass
+                    _kill_process_tree(proc)
                     raise TimeoutError(
                         "Bộ cài %s chạy quá 900 giây — đã dừng để không treo ứng dụng."
                         % app["name"]
+                    )
+                rc_inst = getattr(proc, "returncode", 0)
+                if rc_inst not in (0, 3010, 1641):
+                    raise RuntimeError(
+                        "Bộ cài %s thoát mã %s (có thể người dùng huỷ hoặc lỗi)."
+                        % (app["name"], rc_inst)
                     )
                 on_log("✓ Đã dùng trình cài %s — sang app kế." % app["name"], "ok")
             except Exception as exc:
@@ -4913,8 +4978,25 @@ DEFAULT_UPDATE_URL = (
 )
 
 
+def _validate_remote_url(url, label="URL cập nhật"):
+    """Bắt buộc HTTPS cho URL cập nhật; chỉ nới HTTP cho loopback khi test/dev."""
+    u = str(url or "").strip()
+    try:
+        p = urllib.parse.urlparse(u)
+        host = (p.hostname or "").lower()
+    except Exception:
+        raise RuntimeError("%s không hợp lệ." % label)
+    if p.scheme == "https" and p.netloc:
+        return u
+    if p.scheme == "http" and host in ("127.0.0.1", "localhost", "::1"):
+        return u
+    raise RuntimeError(
+        "%s phải là HTTPS (chỉ cho phép HTTP localhost khi test/dev)." % label
+    )
+
+
 def _normalize_update_url(url):
-    """Chấp nhận URL trang repo GitHub -> API release mới nhất; còn lại giữ nguyên."""
+    """Chấp nhận URL trang repo GitHub -> API release mới nhất; bắt buộc HTTPS."""
     url = str(url or "").strip()
     m = re.match(
         r"^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s]+?)(?:\.git)?/?$",
@@ -4926,7 +5008,7 @@ def _normalize_update_url(url):
             m.group(1),
             m.group(2),
         )
-    return url
+    return _validate_remote_url(url, "URL cập nhật")
 
 
 def _update_manifest_url(a=None):
@@ -5008,6 +5090,63 @@ def verify_update_signature(path, expected=None, runner=None):
             % str(info.get("thumbprint", ""))[:12],
         )
     return True, info
+
+
+def verify_package_signature(checksums_bytes, sig_b64, cert_der, expected=None):
+    """Xác minh chữ ký RSA-SHA256 của checksums.sha256 bằng cert trong gói.
+
+    Trả (ok, thumbprint). Cert phải khớp thumbprint publisher đã ghim
+    (`_update_signer()`); nhờ vậy kẻ chiếm repo không thể thay backend Python
+    dù vẫn giữ được Toolbox.exe đã ký.
+    """
+    try:
+        sig = base64.b64decode(str(sig_b64 or "").strip(), validate=True)
+        if not sig or not cert_der:
+            return False, ""
+        with tempfile.TemporaryDirectory(prefix="tb_sig_") as td:
+            p_data = os.path.join(td, "checksums.sha256")
+            p_sig = os.path.join(td, "sig.b64")
+            p_cert = os.path.join(td, "signer.cer")
+            with open(p_data, "wb") as f:
+                f.write(checksums_bytes)
+            with open(p_sig, "w", encoding="ascii") as f:
+                f.write(str(sig_b64).strip())
+            with open(p_cert, "wb") as f:
+                f.write(cert_der)
+            ps = (
+                "$ErrorActionPreference='Stop'; "
+                "$cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('%s'); "
+                "$rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert); "
+                "$data = [IO.File]::ReadAllBytes('%s'); "
+                "$sig = [Convert]::FromBase64String((Get-Content -Raw '%s')); "
+                "$ok = $rsa.VerifyData($data, $sig, "
+                "[System.Security.Cryptography.HashAlgorithmName]::SHA256, "
+                "[System.Security.Cryptography.RSASignaturePadding]::Pkcs1); "
+                "Write-Output ($cert.Thumbprint + '|' + $ok)"
+                % (
+                    p_cert.replace("'", "''"),
+                    p_data.replace("'", "''"),
+                    p_sig.replace("'", "''"),
+                )
+            )
+            rc, out, _err = _run_cmd(
+                ["powershell", "-NoProfile", "-Command", ps], timeout=30
+            )
+            if rc != 0:
+                return False, ""
+            line = ""
+            for raw in (out or "").splitlines():
+                if "|" in raw:
+                    line = raw.strip()
+            if "|" not in line:
+                return False, ""
+            thumb, ok_s = line.rsplit("|", 1)
+            thumb = thumb.strip().upper()
+            want = str(expected or _update_signer() or "").strip().upper()
+            ok = ok_s.strip().lower() == "true" and bool(want) and thumb == want
+            return ok, thumb
+    except Exception:
+        return False, ""
 
 
 def _update_from_github_release(data):
@@ -5145,9 +5284,23 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
         raise RuntimeError("Gói cập nhật không phải ZIP hợp lệ: %s" % exc)
     with zf:
         names = [n for n in zf.namelist() if not n.endswith("/")]
-        if "checksums.sha256" not in names:
-            raise RuntimeError("Gói cập nhật thiếu checksums.sha256.")
-        sums_text = zf.read("checksums.sha256").decode("utf-8", "replace")
+        for required in (
+            "checksums.sha256",
+            "checksums.sha256.sig",
+            "signer.cer",
+        ):
+            if required not in names:
+                raise RuntimeError("Gói cập nhật thiếu %s." % required)
+        checksums_bytes = zf.read("checksums.sha256")
+        sig_b64 = zf.read("checksums.sha256.sig").decode("ascii", "replace")
+        cert_der = zf.read("signer.cer")
+        sig_ok, thumb = verify_package_signature(checksums_bytes, sig_b64, cert_der)
+        if not sig_ok:
+            raise RuntimeError(
+                "Chữ ký gói cập nhật không hợp lệ hoặc sai publisher (%s)."
+                % (thumb[:12] or "không xác minh được")
+            )
+        sums_text = checksums_bytes.decode("utf-8", "replace")
         listed = {}
         for line in sums_text.splitlines():
             parts = line.split()
@@ -5155,7 +5308,8 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
                 rel = _safe_rel_path(parts[1].lstrip("*"))
                 if rel:
                     listed[rel] = parts[0].lower()
-        payload = [n for n in names if n != "checksums.sha256"]
+        meta_names = {"checksums.sha256", "checksums.sha256.sig", "signer.cer"}
+        payload = [n for n in names if n not in meta_names]
         if not payload:
             raise RuntimeError("Gói cập nhật rỗng.")
         for name in payload:
@@ -5232,6 +5386,7 @@ def stage_update(manifest, pid=None):
     pkg_url = str(manifest.get("package_url") or "").strip()
     pkg_sha = str(manifest.get("package_sha256") or "").strip().lower()
     if pkg_url and pkg_sha:
+        pkg_url = _validate_remote_url(pkg_url, "URL gói cập nhật")
         pkg_dir, got = _stage_update_package(pkg_url, pkg_sha, upd_dir)
         new_exe = os.path.join(pkg_dir, "Toolbox.exe")
         pkg_src = os.path.join(pkg_dir, "source-code")
@@ -5250,6 +5405,8 @@ def stage_update(manifest, pid=None):
         if wait_block:
             lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
         lines += [
+            "set SRC_BACKUP_OK=0",
+            "set SRC_HAD_OLD=0",
             # Xoá .bak cũ trước khi backup: nếu copy backup lỗi thì rollback
             # không được phép khôi phục nhầm bản .bak từ lần cập nhật trước.
             'if exist "%s.bak" del /Q "%s.bak"' % (target, target),
@@ -5261,10 +5418,12 @@ def stage_update(manifest, pid=None):
         if have_src:
             lines += [
                 'if not exist "%s" goto no_bak_src' % src_dst,
+                "set SRC_HAD_OLD=1",
                 'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
                 'robocopy "%s" "%s" /E /NFL /NDL /NJH /NJS /NP >nul'
                 % (src_dst, src_bak),
                 "if errorlevel 8 goto rollback",
+                "set SRC_BACKUP_OK=1",
                 ":no_bak_src",
             ]
         lines += [
@@ -5301,10 +5460,14 @@ def stage_update(manifest, pid=None):
         )
         if have_src:
             lines += [
-                'if exist "%s" robocopy "%s" "%s" /MIR /NFL /NDL /NJH /NJS /NP >nul'
-                % (src_bak, src_bak, src_dst),
-                'if not exist "%s" if exist "%s" rmdir /S /Q "%s"'
-                % (src_bak, src_dst, src_dst),
+                # Chỉ /MIR khi backup đã hoàn tất; backup lỗi giữa chừng thì
+                # KHÔNG đụng source-code gốc, chỉ dọn thư mục backup dở dang.
+                'if "%%SRC_BACKUP_OK%%"=="1" robocopy "%s" "%s" /MIR /NFL /NDL /NJH /NJS /NP >nul'
+                % (src_bak, src_dst),
+                'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
+                % (src_dst, src_dst),
+                'if "%%SRC_BACKUP_OK%%"=="0" if exist "%s" rmdir /S /Q "%s"'
+                % (src_bak, src_bak),
             ]
         lines += cleanup_lines
         lines += [
@@ -5329,6 +5492,7 @@ def stage_update(manifest, pid=None):
     want = str(manifest.get("sha256") or "").strip().lower()
     if not url or not want:
         raise RuntimeError("Thiếu url/sha256 của bản cập nhật.")
+    url = _validate_remote_url(url, "URL bản cập nhật")
     tmp_exe = os.path.join(upd_dir, "Toolbox-new.exe")
     _fetch_to_file(url, {"User-Agent": "Toolbox-updater"}, tmp_exe, None, timeout=300)
     got = _sha256_file(tmp_exe).lower()
@@ -5471,7 +5635,13 @@ def _bridge_dispatch_stream(cmd, a, emit):
         try:
             ok, msg = create_restore_point()
             emit({"event": "line", "text": msg})
-            emit({"event": "done", "ok": bool(ok)})
+            emit(
+                {
+                    "event": "done",
+                    "ok": bool(ok),
+                    "error": "" if ok else str(msg or "Không tạo được Restore Point"),
+                }
+            )
         except Exception as exc:
             emit({"event": "done", "ok": False, "error": str(exc)})
     elif cmd == "restore_point_apply":
@@ -5632,9 +5802,9 @@ def bridge_handle(req):
             url = "https://" + url
         paths = get_toolbox_paths()
         try:
-            # Chỉ cài/cập nhật yt-dlp khi thiếu hoặc hỏng; có bản chạy được thì
-            # probe ngay để không làm chậm thao tác dán link.
-            if not _ytdlp_version(paths, _ytdlp_run):
+            # Chỉ cài/cập nhật yt-dlp khi thiếu hoặc hỏng ("" = hỏng);
+            # None = timeout/không kết luận được → dùng bản hiện tại, không cài lại.
+            if _ytdlp_version(paths, _ytdlp_run) == "":
                 ensure_ytdlp(paths)
             info = probe_video_info(
                 url, paths["yt_dlp"], timeout=int(a.get("timeout", 60))

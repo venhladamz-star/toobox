@@ -810,9 +810,14 @@ def test_update(mod):
         srv = quiet_server(Handler)
         base = f"http://127.0.0.1:{srv.server_address[1]}"
         orig_verify_sig = mod.verify_update_signature
+        orig_verify_pkg = mod.verify_package_signature
         mod.verify_update_signature = lambda *a, **k: (
             True,
             {"status": "Valid", "thumbprint": "TEST", "subject": "test"},
+        )
+        mod.verify_package_signature = lambda *a, **k: (
+            True,
+            mod.DEFAULT_UPDATE_SIGNER,
         )
         try:
             (www / "manifest.json").write_text(
@@ -978,6 +983,8 @@ def test_update(mod):
                 zf.writestr("Toolbox.exe", exe_bytes)
                 zf.writestr("source-code/toolbox_backend.py", src_in)
                 zf.writestr("source-code/README.md", readme_in)
+                zf.writestr("checksums.sha256.sig", "dGVzdA==")
+                zf.writestr("signer.cer", b"test-cert")
                 zf.writestr(
                     "checksums.sha256",
                     "%s  Toolbox.exe\n%s  source-code/toolbox_backend.py\n%s  source-code/README.md\n"
@@ -1039,6 +1046,9 @@ def test_update(mod):
                 and done_pkg.get("mode") == "package"
                 and "robocopy" in script_pkg
                 and "source-code" in script_pkg
+                and "SRC_BACKUP_OK" in script_pkg
+                and "SRC_HAD_OLD" in script_pkg
+                and "(goto) 2>nul" in script_pkg
                 and staged_src.is_file()
                 and staged_src.read_bytes() == src_in,
                 str(done_pkg)[:200],
@@ -1047,6 +1057,8 @@ def test_update(mod):
             bad_buf = io.BytesIO()
             with zipfile.ZipFile(bad_buf, "w") as zf:
                 zf.writestr("source-code/x.txt", b"tampered")
+                zf.writestr("checksums.sha256.sig", "dGVzdA==")
+                zf.writestr("signer.cer", b"test-cert")
                 zf.writestr("checksums.sha256", "%s  source-code/x.txt\n" % ("00" * 32))
             (www / "Toolbox-update.zip").write_bytes(bad_buf.getvalue())
             bad_sha = hashlib.sha256(bad_buf.getvalue()).hexdigest()
@@ -1082,6 +1094,8 @@ def test_update(mod):
             trav_data = b"evil"
             with zipfile.ZipFile(trav_buf, "w") as zf:
                 zf.writestr("../evil.txt", trav_data)
+                zf.writestr("checksums.sha256.sig", "dGVzdA==")
+                zf.writestr("signer.cer", b"test-cert")
                 zf.writestr(
                     "checksums.sha256",
                     "%s  ../evil.txt\n" % hashlib.sha256(trav_data).hexdigest(),
@@ -1238,6 +1252,7 @@ def test_update(mod):
                 mod._http_get_text = orig_http
         finally:
             mod.verify_update_signature = orig_verify_sig
+            mod.verify_package_signature = orig_verify_pkg
             # Dọn file staged trong %TEMP%\ToolboxUpdate
             upd = Path(tempfile.gettempdir()) / "ToolboxUpdate"
             shutil.rmtree(upd, ignore_errors=True)

@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.5";
+const APP_VERSION: &str = "3.1.6";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -246,6 +246,39 @@ const MAX_DOWNLOAD_RETRIES: u8 = 2;
 // 5 ghi chú + 4 thuật ngữ trong card Ghi chú & thuật ngữ (tab Tải Nhạc/Video).
 const DL_NOTES_COUNT: usize = 9;
 
+// Chỉ chấp nhận script cập nhật thật nằm trong %TEMP%\ToolboxUpdate\apply_update.cmd.
+fn valid_update_script(path: &str) -> bool {
+    let p = Path::new(path);
+    if !p.is_file() {
+        return false;
+    }
+    let name_ok = p
+        .file_name()
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("apply_update.cmd"))
+        .unwrap_or(false);
+    let dir_ok = p
+        .parent()
+        .and_then(|d| d.file_name())
+        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("ToolboxUpdate"))
+        .unwrap_or(false);
+    name_ok && dir_ok
+}
+
+// Watchdog bridge: quá thời gian cho lệnh không phải tải dài → kill cây Python, reset busy.
+fn pending_timeout_secs(pending: Option<&str>) -> Option<u64> {
+    match pending {
+        Some("download_start") => None,
+        Some("app_download") => Some(950),
+        Some("office_download") => Some(750),
+        Some("app_update") => Some(750),
+        Some("activate") => Some(620),
+        Some("probe") => Some(120),
+        Some("vnu_login") => Some(200),
+        Some("check_update_info") => Some(30),
+        _ => Some(120),
+    }
+}
+
 // 23 tweak gom vào 1 nút "Tối ưu an toàn" (id backend, tên hiển thị ghi chú)
 const TWEAKS: [(&str, &str); 23] = [
     ("hiber", "Tắt Hibernate & Fast Startup"),
@@ -290,7 +323,7 @@ struct PaletteCmd {
     keywords: &'static str,
 }
 
-const PALETTE_CMDS: [PaletteCmd; 15] = [
+const PALETTE_CMDS: [PaletteCmd; 16] = [
     PaletteCmd { id: "tab0", group: "Đi tới", title: "Tải Nhạc / Video", keys: "Ctrl+1", keywords: "download nhac video tai link" },
     PaletteCmd { id: "tab1", group: "Đi tới", title: "Tải Ứng Dụng", keys: "Ctrl+2", keywords: "app ung dung tai" },
     PaletteCmd { id: "tab2", group: "Đi tới", title: "Kích Hoạt Windows / Office", keys: "Ctrl+3", keywords: "activate kich hoat windows office mas" },
@@ -305,6 +338,7 @@ const PALETTE_CMDS: [PaletteCmd; 15] = [
     PaletteCmd { id: "hide", group: "Tiện ích", title: "Ẩn xuống system tray", keys: "", keywords: "tray hide an xuong khay" },
     PaletteCmd { id: "refresh_restore", group: "Tiện ích", title: "Tải lại điểm khôi phục", keys: "", keywords: "restore point khoi phuc diem" },
     PaletteCmd { id: "reload_backend", group: "Tiện ích", title: "Kiểm tra lại backend & trạng thái", keys: "", keywords: "backend ping status trang thai kiem tra" },
+    PaletteCmd { id: "force_quit", group: "Trợ giúp", title: "Thoát ngay (buộc) — dùng khi backend treo", keys: "", keywords: "force quit thoat ngay buoc kill treo" },
     PaletteCmd { id: "close", group: "Trợ giúp", title: "Đóng bảng lệnh", keys: "Esc", keywords: "close dong thoat bang lenh" },
 ];
 
@@ -500,6 +534,7 @@ struct App {
     tab: usize,
     // Backend
     busy: bool,
+    busy_since: Option<Instant>,
     rx: Option<Receiver<String>>,
     cmd_tx: Option<Sender<String>>,
     pending: Option<&'static str>,
@@ -596,6 +631,7 @@ impl Default for App {
         Self {
             tab: 0,
             busy: false,
+            busy_since: None,
             rx: None,
             cmd_tx: None,
             pending: None,
@@ -771,7 +807,9 @@ impl App {
             }
         });
         if let Ok(text) = serde_json::to_string_pretty(&v) {
-            let _ = write_text_atomic(&settings_path(), &text);
+            if !write_text_atomic(&settings_path(), &text) {
+                self.push_log("⚠ Không ghi được settings.json — kiểm tra quyền thư mục cài.");
+            }
         }
     }
 
@@ -908,6 +946,11 @@ impl App {
                     self.toast(ToastKind::Warn, "Backend", "Đang có tác vụ chạy — thử lại sau.");
                 }
             }
+            "force_quit" => {
+                self.save_settings();
+                kill_backend_tree();
+                std::process::exit(0);
+            }
             "close" => self.close_palette(),
             _ => {}
         }
@@ -993,7 +1036,37 @@ impl App {
             return false;
         }
         let low = u.to_lowercase();
-        (low.starts_with("http://") || low.starts_with("https://")) && u.contains('.')
+        let rest = if let Some(r) = low.strip_prefix("https://") {
+            &u[u.len() - r.len()..]
+        } else if let Some(r) = low.strip_prefix("http://") {
+            &u[u.len() - r.len()..]
+        } else {
+            return false;
+        };
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if let Some(p) = port {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+        }
+        if host.len() < 3
+            || !host.contains('.')
+            || host.starts_with('.')
+            || host.ends_with('.')
+            || host.contains("..")
+        {
+            return false;
+        }
+        host.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+            && !host.split('.').any(|label| label.is_empty() || label.starts_with('-') || label.ends_with('-'))
     }
 
     fn on_url_changed(&mut self, value: String) {
@@ -1015,6 +1088,11 @@ impl App {
         let url = self.url.trim().to_string();
         if url.is_empty() {
             self.push_log("⚠ Hãy dán link trước khi phân tích.");
+            return;
+        }
+        if !Self::is_probable_url(&url) {
+            self.probe_due = None;
+            self.push_log("⚠ Link không hợp lệ — cần URL http/https có tên miền.");
             return;
         }
         // Xoá hẹn giờ probe tự động để không probe trùng 2 lần (Enter/chip + debounce).
@@ -1292,9 +1370,11 @@ impl App {
         };
         let req = json!({"id": 1, "cmd": cmd, "args": args}).to_string();
         self.busy = true;
+        self.busy_since = Some(Instant::now());
         self.pending = Some(cmd);
         if tx.send(req).is_err() {
             self.busy = false;
+            self.busy_since = None;
             self.pending = None;
             APP_BUSY.store(false, Ordering::Relaxed);
             self.push_log("❌ Không gửi được lệnh tới bridge Python.");
@@ -1381,13 +1461,19 @@ impl App {
                 if pending == Some("app_update") {
                     if ok {
                         let updated = v["updated"].as_bool().unwrap_or(false);
-                        let latest = v["latest"].as_str().unwrap_or("?");
-                        self.progress = 100.0;
+                        let latest: String = v["latest"]
+                            .as_str()
+                            .unwrap_or("?")
+                            .chars()
+                            .take(24)
+                            .collect();
                         if updated {
                             let script_opt = v["script"]
                                 .as_str()
-                                .filter(|s| !s.trim().is_empty());
+                                .map(str::trim)
+                                .filter(|s| valid_update_script(s));
                             if let Some(script) = script_opt {
+                                self.progress = 100.0;
                                 self.pending_update_script = Some(script.to_string());
                                 self.push_log(format!(
                                     "✓ Đã tải bản cập nhật v{latest} — đang khởi động lại..."
@@ -1399,16 +1485,18 @@ impl App {
                                     format!("Đã tải v{latest} — đang khởi động lại…"),
                                 );
                             } else {
-                                // Backend báo updated nhưng thiếu script → không giả vờ restart.
+                                // Backend báo updated nhưng script thiếu/không nằm trong
+                                // %TEMP%\ToolboxUpdate → không giả vờ restart.
+                                self.progress = 0.0;
                                 self.push_log(
-                                    "❌ Cập nhật thiếu script khởi động lại — thử lại.",
+                                    "❌ Cập nhật thiếu script khởi động lại hợp lệ — thử lại.",
                                 );
                                 self.detail = "Cập nhật thiếu script — thử lại.".into();
                                 self.show_update_notes = true;
                                 self.toast(
                                     ToastKind::Error,
                                     "Cập nhật thất bại",
-                                    "Thiếu script khởi động lại.",
+                                    "Thiếu script khởi động lại hợp lệ.",
                                 );
                             }
                         } else {
@@ -1552,6 +1640,7 @@ impl App {
                             _ => format!("❌ Lỗi: {err}"),
                         };
                         self.push_log(msg);
+                        self.progress = 0.0;
                         self.detail = "Có lỗi — xem nhật ký.".into();
                         if matches!(
                             pending,
@@ -1860,8 +1949,18 @@ impl App {
                 } else {
                     let info = &data["info"];
                     let available = info["available"].as_bool().unwrap_or(false);
-                    let latest = info["latest"].as_str().unwrap_or("?").to_string();
-                    let current = info["current"].as_str().unwrap_or("?").to_string();
+                    let latest: String = info["latest"]
+                        .as_str()
+                        .unwrap_or("?")
+                        .chars()
+                        .take(24)
+                        .collect();
+                    let current: String = info["current"]
+                        .as_str()
+                        .unwrap_or("?")
+                        .chars()
+                        .take(24)
+                        .collect();
                     let notes = info["notes"].as_str().unwrap_or("").trim().to_string();
                     if available {
                         self.update_latest = Some(latest.clone());
@@ -1910,6 +2009,35 @@ impl App {
     }
 
     fn on_tick(&mut self) {
+        // Watchdog: bridge treo quá hạn cho lệnh hiện tại → kill cây Python, reset busy
+        // để app không bị khoá vĩnh viễn (đóng/tray vẫn dùng được).
+        if self.busy {
+            if let (Some(since), Some(limit)) =
+                (self.busy_since, pending_timeout_secs(self.pending))
+            {
+                if since.elapsed().as_secs() > limit {
+                    let p = self.pending.unwrap_or("?");
+                    self.push_log(format!(
+                        "❌ Backend quá hạn ({p} > {limit}s) — khởi động lại bridge."
+                    ));
+                    self.toast(
+                        ToastKind::Error,
+                        "Backend quá hạn",
+                        "Đã dừng tiến trình treo và khởi động lại bridge.",
+                    );
+                    kill_backend_tree();
+                    self.busy = false;
+                    self.busy_since = None;
+                    self.pending = None;
+                    self.download_paused = false;
+                    self.cancelling_download = false;
+                    self.progress = 0.0;
+                    self.detail = "Backend quá hạn — đã khởi động lại.".into();
+                    self.probe_inflight_url = None;
+                    APP_BUSY.store(false, Ordering::Relaxed);
+                }
+            }
+        }
         let mut incoming = Vec::new();
         if let Some(rx) = &self.rx {
             while let Ok(line) = rx.try_recv() {
@@ -1930,6 +2058,14 @@ impl App {
                     .as_str()
                     .unwrap_or("lỗi không rõ")
                     .to_string();
+                self.backend_ok = false;
+                self.progress = 0.0;
+                if self.pending == Some("restore_points") {
+                    self.restore_loaded = true;
+                    self.restore_points.clear();
+                    self.restore_selected = None;
+                    self.restore_error = msg.clone();
+                }
                 if self.pending == Some("download_start") {
                     self.push_log(format!("❌ Bridge Python: {msg}"));
                     self.handle_download_failure(&msg, None);
@@ -1956,6 +2092,7 @@ impl App {
             let was_cancel =
                 self.cancelling_download && finished == Some("download_start");
             self.busy = false;
+            self.busy_since = None;
             APP_BUSY.store(false, Ordering::Relaxed);
             self.pending = None;
             self.download_paused = false;
@@ -1999,40 +2136,66 @@ impl App {
                     self.restore_loaded = true;
                     chained = true;
                 }
+            } else if self.tab == 2 && !self.win_known {
+                // Mở tab 2 lúc đang bận → tự kiểm tra lại khi rảnh.
+                if self.start_backend("windows_status", json!({})) {
+                    self.progress = 0.0;
+                    self.detail = "Đang kiểm tra bản quyền…".into();
+                    chained = true;
+                }
             }
-            if !chained && self.retry_due.is_none() && !self.download_queue.is_empty() {
-                let job = self.download_queue.pop_front().unwrap();
-                self.save_queue();
-                self.retry_attempt = 0;
-                self.last_error = None;
-                self.push_log(format!(
-                    "▶ Hàng đợi (còn {}): {}",
-                    self.download_queue.len(),
-                    job.url
-                ));
-                self.start_dl_job_now(&job);
+            if !chained
+                && finished != Some("app_update")
+                && self.retry_due.is_none()
+                && !self.download_queue.is_empty()
+            {
+                if let Some(job) = self.download_queue.front().cloned() {
+                    if self.start_dl_job_now(&job) {
+                        self.download_queue.pop_front();
+                        self.save_queue();
+                        self.retry_attempt = 0;
+                        self.last_error = None;
+                        self.push_log(format!(
+                            "▶ Hàng đợi (còn {}): {}",
+                            self.download_queue.len(),
+                            job.url
+                        ));
+                    }
+                }
             }
             if finished == Some("app_update") {
                 if let Some(script) = self.pending_update_script.take() {
-                    match Command::new("cmd")
-                        .args(["/C", "start", "/min", "", &script])
-                        .creation_flags(0x0800_0000)
-                        .spawn()
-                    {
-                        Ok(_) => {
-                            self.save_settings();
-                            std::process::exit(0);
-                        }
-                        Err(e) => {
-                            self.push_log(format!(
-                                "❌ Không chạy được script cập nhật: {e}"
-                            ));
-                            self.detail = "Không khởi động lại được để cập nhật.".into();
-                            self.toast(
-                                ToastKind::Error,
-                                "Cập nhật",
-                                format!("Không chạy được script cập nhật: {e}"),
-                            );
+                    if !valid_update_script(&script) {
+                        self.push_log(
+                            "❌ Script cập nhật không còn tồn tại/không hợp lệ — không thoát app.",
+                        );
+                        self.detail = "Script cập nhật không hợp lệ.".into();
+                        self.toast(
+                            ToastKind::Error,
+                            "Cập nhật",
+                            "Script cập nhật không còn tồn tại — thử lại.",
+                        );
+                    } else {
+                        match Command::new("cmd")
+                            .args(["/C", "start", "/min", "", &script])
+                            .creation_flags(0x0800_0000)
+                            .spawn()
+                        {
+                            Ok(_) => {
+                                self.save_settings();
+                                std::process::exit(0);
+                            }
+                            Err(e) => {
+                                self.push_log(format!(
+                                    "❌ Không chạy được script cập nhật: {e}"
+                                ));
+                                self.detail = "Không khởi động lại được để cập nhật.".into();
+                                self.toast(
+                                    ToastKind::Error,
+                                    "Cập nhật",
+                                    format!("Không chạy được script cập nhật: {e}"),
+                                );
+                            }
                         }
                     }
                 }
@@ -2713,10 +2876,22 @@ impl App {
             Message::CloseRequested(id) => {
                 if self.busy && self.download_paused {
                     EXIT_REQUESTED.store(false, Ordering::SeqCst);
-                    self.push_log("⚠ Đang tạm dừng tải — hãy bấm Tiếp tục trước khi đóng app.");
+                    if tray::is_ready() {
+                        self.save_settings();
+                        hide_main_window();
+                        self.push_log("• Đang tạm dừng tải — đã ẩn xuống tray (Ctrl+K → Thoát ngay nếu cần).");
+                    } else {
+                        self.push_log("⚠ Đang tạm dừng tải — hãy bấm Tiếp tục trước khi đóng app.");
+                    }
                 } else if self.busy {
                     EXIT_REQUESTED.store(false, Ordering::SeqCst);
-                    self.push_log("⚠ Đang có tác vụ chạy — đợi xong rồi hãy đóng app.");
+                    if tray::is_ready() {
+                        self.save_settings();
+                        hide_main_window();
+                        self.push_log("• Đang có tác vụ chạy — đã ẩn xuống tray (Ctrl+K → Thoát ngay (buộc) nếu backend treo).");
+                    } else {
+                        self.push_log("⚠ Đang có tác vụ chạy — đợi xong hoặc dùng Ctrl+K → Thoát ngay (buộc).");
+                    }
                 } else if EXIT_REQUESTED.load(Ordering::SeqCst) {
                     self.save_settings();
                     return iced::window::close(id);
@@ -3695,7 +3870,8 @@ impl App {
                 let (icon, status_label, color) = match it.status.as_str() {
                     "ok" => ("✓", "Xong", pal().success),
                     "cancelled" => ("■", "Đã huỷ", pal().warn),
-                    _ => ("✕", "Lỗi", pal().danger),
+                    "error" => ("✕", "Lỗi", pal().danger),
+                    _ => ("•", "Không rõ", pal().muted),
                 };
                 let mut lab = it.label.clone();
                 if lab.chars().count() > 14 {
@@ -4728,6 +4904,22 @@ fn kill_bridge_proc(proc: &mut Option<BridgeProc>) {
     }
 }
 
+// Kill cả cây tiến trình Python bridge (kể cả yt-dlp/ffmpeg/installer con) khi
+// watchdog quá hạn hoặc người dùng chọn Thoát ngay (buộc).
+fn kill_backend_tree() {
+    let pid = BACKEND_PID.load(Ordering::Relaxed);
+    if pid == 0 {
+        return;
+    }
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(0x0800_0000)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    BACKEND_PID.store(0, Ordering::Relaxed);
+}
+
 // Worker sở hữu MỘT tiến trình Python thường trú (`toolbox... --bridge`).
 // Gửi request tuần tự, đọc từng dòng stdout tới sentinel `{"__bridge_end__": true}`
 // (worker đổi thành "__DONE__" gửi UI). Nếu Python chết giữa chừng: báo lỗi
@@ -4927,6 +5119,9 @@ fn palette_shortcut(event: iced::keyboard::Event) -> Message {
 fn fold_vi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.to_lowercase().chars() {
+        if ('\u{0300}'..='\u{036f}').contains(&ch) {
+            continue; // dấu tổ hợp NFD
+        }
         let rep: &str = match ch {
             'à' | 'á' | 'ạ' | 'ả' | 'ã' | 'â' | 'ầ' | 'ấ' | 'ậ' | 'ẩ' | 'ẫ' | 'ă' | 'ằ'
             | 'ắ' | 'ặ' | 'ẳ' | 'ẵ' => "a",
@@ -5309,9 +5504,13 @@ fn load_history() -> Vec<HistoryItem> {
                 } else {
                     None
                 };
+                let label = v["label"].as_str().unwrap_or("").trim().to_string();
+                if label.is_empty() {
+                    continue;
+                }
                 out.push(HistoryItem {
-                    label: v["label"].as_str().unwrap_or("").to_string(),
-                    status: v["status"].as_str().unwrap_or("error").to_string(),
+                    label,
+                    status: v["status"].as_str().unwrap_or("").to_string(),
                     time: v["time"].as_str().unwrap_or("").to_string(),
                     job,
                     file: v["file"].as_str().filter(|s| !s.trim().is_empty()).map(|s| s.to_string()),
@@ -6067,7 +6266,10 @@ mod tray {
                     } else if id == 2 {
                         // Tôn trọng chặn đóng khi đang bận: không thoát giữa lúc tải.
                         if super::APP_BUSY.load(std::sync::atomic::Ordering::Relaxed) {
-                            notify("Toolbox", "Đang có tác vụ chạy — đợi xong rồi hãy thoát.");
+                            notify(
+                                "Toolbox",
+                                "Đang có tác vụ chạy — đợi xong, hoặc mở app Ctrl+K → Thoát ngay (buộc).",
+                            );
                         } else {
                             super::EXIT_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
                             if let Some(main) = super::find_main_window(false) {
@@ -6764,7 +6966,11 @@ fn primary_button_style(_theme: &Theme, status: button::Status) -> button::Style
     };
     button::Style {
         background: Some(bg.into()),
-        text_color: Color::WHITE,
+        text_color: if matches!(status, button::Status::Disabled) {
+            pal().dim
+        } else {
+            Color::WHITE
+        },
         border: Border {
             color: Color::TRANSPARENT,
             width: 1.0,
@@ -6792,7 +6998,11 @@ fn danger_button_style(_theme: &Theme, status: button::Status) -> button::Style 
     };
     button::Style {
         background: Some(bg.into()),
-        text_color: Color::WHITE,
+        text_color: if matches!(status, button::Status::Disabled) {
+            pal().dim
+        } else {
+            Color::WHITE
+        },
         border: Border {
             color: Color::TRANSPARENT,
             width: 1.0,
@@ -6843,7 +7053,11 @@ fn secondary_button_style(_theme: &Theme, status: button::Status) -> button::Sty
     };
     button::Style {
         background: Some(bg.into()),
-        text_color: pal().primary,
+        text_color: if matches!(status, button::Status::Disabled) {
+            pal().dim
+        } else {
+            pal().primary
+        },
         border: Border {
             color: border,
             width: 1.0,
@@ -7317,6 +7531,17 @@ mod tests {
         assert!(!App::is_probable_url("ghichu.txt"));
         assert!(!App::is_probable_url("youtube.com/watch?v=x"));
         assert!(App::is_probable_url("https://youtube.com/watch?v=x"));
+        for bad in [
+            "http:///a.b",
+            "https://.x",
+            "https://a..b/c",
+            "https://-a.com/x",
+            "https://a.com:abc/x",
+            "https://user@a.com/x",
+        ] {
+            assert!(!App::is_probable_url(bad), "bad url {bad}");
+        }
+        assert!(App::is_probable_url("https://a.com:8080/x"));
     }
 
     #[test]

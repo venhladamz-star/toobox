@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.1.5)
+# Toolbox Rust UI — Design contract (v3.1.6)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -20,7 +20,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 | Semantic | Light | Dark | Dùng cho |
 |---|---|---|---|
-| `bg_top → bg_bottom` | `#F8FAFC → #EFF6FF` | `#0B0E18 → #111420` | nền chính |
+| `bg_top → bg_bottom` | `#F8FAFC → #EFF6FF` | `#0B0E18 → #111422` | nền chính |
 | `sidebar` | `#F3F6FB` | `#090B15` | thanh bên (dịu hơn card) |
 | `card` | `#FFFFFF` | `#121724` | card nội dung |
 | `card_hi` | `#E9EEF5` | `#1E2737` | track progress, badge |
@@ -88,17 +88,17 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 | Pill chưa chọn | bg `card`, viền `border` | bg `hover_blue`, viền `border_strong` | — | — |
 | Nav item | trong suốt, chữ `muted` | bg `hover_neutral` | active: bg `hover_blue`, chữ `primary` bold, không viền |
 | Input | bg `input`, viền `input_border` | — | focus: bg `card`, viền `accent` 1.5px | — |
-| Checkbox | bg `card`, viền `input_border` | bg `hover_blue`, viền `accent` | checked: bg `primary` | — |
+| Checkbox | bg `card`, viền `input_border` | bg `hover_blue`, viền `accent` | checked: bg `primary` | bg `card_hi`, viền `border`, chữ/icon `dim` |
 | Palette item | trong suốt | bg `hover_neutral` | chọn: bg `hover_blue`, viền `border_strong` | — |
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.5)
+## Tải file & phản hồi (v3.1.6)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).
 - **Lỗi & thử lại:** lỗi tạm thời (mạng/5xx/429/timeout, mã thoát chung) tự thử lại tối đa 2 lần
-  1.5s → 3s, hiển thị đếm ngược; lỗi vĩnh viễn (4xx/unsupported/hết dung lượng) dừng ngay, hiện
+  1.5s → 3s, hiển thị đếm ngược; lỗi vĩnh viễn (400/401/403/404/410/unsupported/hết dung lượng) dừng ngay, hiện
   banner “LỖI TẢI GẦN NHẤT” + nút Thử lại/Bỏ qua và toast lỗi có nút Thử lại.
 - **Trung tâm hoạt động (panel Trạng thái):** job đang tải (label + URL), progress, hàng đợi có
   nhãn “đang chờ” + ↑/↓/✕, lịch sử có trạng thái Xong/Đã huỷ/Lỗi + nút **Mở** file + ↻ tải lại;

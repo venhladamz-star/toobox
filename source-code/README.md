@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.5** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.6** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.5)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.6)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.5-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.6-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -43,6 +43,7 @@ Copy-Item target\release\toolk-rust.exe ..\..\Toolbox.exe -Force
 cd frontend
 ..\runtime\python\python.exe -B -X utf8 tests\test_backend_bridge.py
 ..\runtime\python\python.exe -B -X utf8 tests\test_integration_flows.py
+cargo test --release
 ```
 
 ## Tự cập nhật
@@ -64,7 +65,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.5)
+## Tính năng vận hành (v3.1.6)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -82,7 +83,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.5):**
+- **Giao diện & chuyển động (v3.1.6):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -135,6 +136,18 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
     có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
     version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
+  - **Audit v3.1.6 (vòng 5 — subagent):** ký RSA-SHA256 `checksums.sha256` + `signer.cer` trong
+    `Toolbox-update.zip`, verify thumbprint ghim trước khi giải nén; bắt buộc HTTPS cho manifest/
+    package/url (chỉ nới HTTP loopback khi test); script updater chỉ `/MIR` rollback khi backup
+    `source-code` thành công (`SRC_BACKUP_OK`/`SRC_HAD_OLD`), tự xoá `(goto)`; bridge watchdog
+    theo lệnh + kill cây Python/`taskkill /T`, installer `DEVNULL` + kiểm tra exit code, X khi bận
+    ẩn tray, palette thêm `Thoát ngay (buộc)`; `download_apps` không xoá file cũ khi fetch lỗi;
+    `reg delete` giá trị vắng mặt là no-op; `undo hiber` bật lại `powercfg /hibernate on`; EVKey
+    đổi thư mục cũ sang tạm rồi swap (rollback nếu lỗi); `probe` phân biệt `None` timeout với
+    hỏng; kill cây tiến trình khi timeout; Restore Point done có `error`; `is_probable_url` chặt
+    hơn + `ProbeUrl` validate; updater kiểm tra `apply_update.cmd` tồn tại trong `ToolboxUpdate`
+    + chỉ 100% khi updated; validate URL/`fold_vi` NFD/history neutral/status reset/tab2 retry/
+    latest truncate/disabled button contrast; test bổ sung.
   - **Audit v3.1.5 (vòng 4 — subagent):** sửa app_download báo `ok=true` sai khi mở cài đặt/giải nén
     lỗi (cộng vào `failed`, gỡ khỏi `ok`), `proc.wait(timeout=900)` + kill khi installer treo,
     EVKey giải nén vào thư mục tạm rồi mới verify chữ ký; undo `windowsai` báo `partial=true` +
@@ -144,8 +157,8 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     trước backup, dọn `source-code.bak` sau cập nhật thành công; `resolve_app_url` chặn hạ cấp
     HTTPS + bỏ tham số chết; FFmpeg không xoá nhầm `ffmpeg_dir`; `download_apps` không xoá file cũ
     trước khi tải lại; `_vnu_kill_browser` khớp đúng `--user-data-dir=`; validate `SystemDrive`;
-    `reg query` timeout chính xác; bỏ `_YTDLP_LOCK`, gộp timeout tweak, bỏ IPC `run_tweak`/`undo_tweak`
-    thừa; frontend sửa tràn ngang 980×620 (history/queue/status header/apps footer, text width Fill),
+    `reg query` timeout chính xác; bỏ `_YTDLP_LOCK`, gộp timeout tweak, bỏ IPC bridge `run_tweak`/`undo_tweak`
+    thừa (hàm nội bộ vẫn dùng cho `run_tweaks`/`undo_tweaks`); frontend sửa tràn ngang 980×620 (history/queue/status header/apps footer, text width Fill),
     reset `progress`/`detail` sau kiểm tra trạng thái, updater stale/thiếu script, huỷ tải không
     log trùng, toast lỗi Restore Point, validate URL khi tải/dán, style checkbox disabled, ẩn
     `ui_theme.txt`/`HistoryItem.url` chết, `build.rs` fail nếu thiếu `CARGO_PKG_VERSION`,

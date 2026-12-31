@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.5", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.6", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -528,6 +528,56 @@ def main():
             "undo old.exists=None (timeout) → không reg delete",
             timeout_ok is False and calls == [],
             str(calls),
+        )
+        snap_hib = Path(td) / "hiber.json"
+        mod.snapshot_tweak(
+            "hiber",
+            query=lambda p, n: {"exists": True, "type": "REG_DWORD", "value": "1"},
+            snap_path=snap_hib,
+        )
+        calls.clear()
+        hib_ok = mod.undo_tweak("hiber", runner=fake_runner, snap_path=snap_hib)
+        hib_ps = [" ".join(c) for c in calls if c and c[0] == "powershell"]
+        ok(
+            "undo hiber bật lại powercfg /hibernate on",
+            hib_ok is True and any("/hibernate on" in x for x in hib_ps),
+            str(hib_ps),
+        )
+        ok(
+            "reg delete giá trị vắng mặt (rc=1 unable to find) là no-op OK",
+            mod._reg_delete_is_noop(
+                ["reg", "delete", r"HKCU\X", "/v", "Y", "/f"],
+                1,
+                "ERROR: The system was unable to find the specified registry key or value.",
+            )
+            is True,
+        )
+        ok(
+            "verify_package_signature từ chối chữ ký/cert rác",
+            mod.verify_package_signature(b"x", "!!!not-base64!!!", b"bad")
+            == (False, ""),
+        )
+        ddir = Path(td) / "download_apps_keep"
+        ddir.mkdir()
+        old_file = ddir / "Test.exe"
+        old_file.write_bytes(b"old-installer")
+        (ddir / "Test.exe.sha256").write_text("00" * 32, encoding="utf-8")
+
+        def fail_fetch(*a, **k):
+            raise IOError("mat mang")
+
+        res_keep = mod.download_apps(
+            [{"key": "t", "name": "Test", "file": "Test.exe"}],
+            str(ddir),
+            fetch=fail_fetch,
+            resolve=lambda app: "https://example.com/Test.exe",
+        )
+        ok(
+            "download_apps lỗi tải giữ lại file cũ (không xoá dest)",
+            old_file.read_bytes() == b"old-installer"
+            and bool(res_keep.get("failed"))
+            and not res_keep.get("ok"),
+            str(res_keep),
         )
 
     # WinUtil actions: temp cleanup, NTP, disk cleanup (runner/spawn giả)
@@ -964,7 +1014,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.5"
+            and v["data"]["version"] == "3.1.6"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1077,7 +1127,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.5" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.6" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
