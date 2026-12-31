@@ -39,22 +39,23 @@ fn main() {
     }
     let meta = std::fs::read_to_string(&meta_path).expect("doc backend_bundle.meta");
     let mut manifest_sha = String::new();
-    let mut backend_sha = String::new();
-    let mut python_sha = String::new();
+    let mut src_backend = String::new();
+    let mut src_python = String::new();
     for line in meta.lines() {
         if let Some(v) = line.strip_prefix("manifest=") {
             manifest_sha = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("backend=") {
-            backend_sha = v.trim().to_string();
-        } else if let Some(v) = line.strip_prefix("python=") {
-            python_sha = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("src_backend=") {
+            src_backend = v.trim().to_string();
+        } else if let Some(v) = line.strip_prefix("src_python=") {
+            src_python = v.trim().to_string();
         }
     }
-    if manifest_sha.len() != 64 || backend_sha.len() != 64 || python_sha.len() != 64 {
+    if manifest_sha.len() != 64 || src_backend.len() != 64 || src_python.len() != 64 {
         panic!("backend_bundle.meta thieu hash");
     }
     println!("cargo:rustc-env=TOOLBOX_BUNDLE_MANIFEST_SHA256={manifest_sha}");
-    let _ = (backend_sha, python_sha);
+    println!("cargo:rustc-env=TOOLBOX_SOURCE_BACKEND_SHA256={src_backend}");
+    println!("cargo:rustc-env=TOOLBOX_SOURCE_PYTHON_SHA256={src_python}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

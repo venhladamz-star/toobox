@@ -69,6 +69,11 @@ def main():
             f.write(
                 "python=%s\n" % sha256_bytes(dict(files)["runtime/python/python.exe"])
             )
+            f.write("src_backend=%s\n" % sha256_bytes(open(backend, "rb").read()))
+            f.write(
+                "src_python=%s\n"
+                % sha256_bytes(dict(files)["runtime/python/python.exe"])
+            )
 
 
 if __name__ == "__main__":

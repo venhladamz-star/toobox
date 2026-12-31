@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.7";
+const APP_VERSION: &str = "3.2.8";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -6840,15 +6840,24 @@ fn standalone_source_dir() -> PathBuf {
 }
 
 fn has_portable_runtime(script: &std::path::Path) -> bool {
-    script
-        .parent()
-        .map(|d| {
-            d.join("runtime")
-                .join("python")
-                .join("python.exe")
-                .is_file()
-        })
-        .unwrap_or(false)
+    let Some(dir) = script.parent() else {
+        return false;
+    };
+    let py = dir.join("runtime").join("python").join("python.exe");
+    if !py.is_file() || !path_not_reparse(&py) || !path_not_reparse(&dir.join("runtime")) {
+        return false;
+    }
+    // Portable cũng phải khớp hash backend/python đã build (và script không phải reparse).
+    if !path_not_reparse(script) {
+        return false;
+    }
+    let backend_ok = std::fs::read(script)
+        .map(|b| sha256_hex(&b) == env!("TOOLBOX_SOURCE_BACKEND_SHA256"))
+        .unwrap_or(false);
+    let py_ok = std::fs::read(&py)
+        .map(|b| sha256_hex(&b) == env!("TOOLBOX_SOURCE_PYTHON_SHA256"))
+        .unwrap_or(false);
+    backend_ok && py_ok
 }
 
 fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {

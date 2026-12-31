@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.7"
+APP_VERSION = "3.2.8"
 
 
 class DummyStream(io.StringIO):
@@ -2244,7 +2244,7 @@ def run_tweak_action(aid, runner=None, log=None, temp_dirs=None, spawn=None):
     log = log or (lambda text, tag="n": None)
     spawn = spawn or (
         lambda argv: subprocess.Popen(
-            argv,
+            _resolve_argv(argv),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3110,7 +3110,7 @@ def _apply_tiktok_cookie_redirect(app, cmd):
 
 
 def _run_cmd(args, timeout=25):
-    args = list(args)
+    args = _resolve_argv(list(args))
     enc = locale.getpreferredencoding(False)
     try:
         exe_name = os.path.basename(str(args[0])).lower() if args else ""
@@ -4613,6 +4613,34 @@ def _assert_no_reparse(path):
             raise RuntimeError(
                 "Đường dẫn chứa reparse point/journal không an toàn: %s" % cur
             )
+
+
+_SYS_TOOLS = {
+    "cscript", "cscript.exe", "reg", "reg.exe", "tasklist", "tasklist.exe",
+    "msconfig", "msconfig.exe", "dism", "dism.exe", "cleanmgr", "cleanmgr.exe",
+    "cmd", "cmd.exe", "mountvol", "mountvol.exe", "net", "net.exe",
+    "taskkill", "taskkill.exe", "w32tm", "w32tm.exe", "schtasks", "schtasks.exe",
+    "sc", "sc.exe", "netsh", "netsh.exe", "fsutil", "fsutil.exe",
+    "bcdedit", "bcdedit.exe", "robocopy", "robocopy.exe", "takeown", "takeown.exe",
+    "icacls", "icacls.exe", "chkdsk", "chkdsk.exe", "sfc", "sfc.exe",
+}
+
+
+def _resolve_argv(argv):
+    """Thay t?n tool h? th?ng b?ng ???ng d?n System32 fail-closed (kh?ng tin PATH)."""
+    if not argv:
+        return argv
+    first = str(argv[0])
+    low = os.path.basename(first).lower()
+    if low in ("powershell", "powershell.exe"):
+        exe = _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe")
+    elif low in _SYS_TOOLS:
+        exe = _system32_exe(low if low.endswith(".exe") else low + ".exe")
+    else:
+        return argv
+    if os.path.abspath(first).lower() == os.path.abspath(exe).lower():
+        return argv
+    return [exe] + list(argv[1:])
 
 
 def _bridge_no_window():
