@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.3";
+const APP_VERSION: &str = "3.2.4";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -654,6 +654,8 @@ struct App {
     busy: bool,
     busy_since: Option<Instant>,
     watchdog_tries: u8,
+    req_seq: u64,
+    active_id: u64,
     rx: Option<Receiver<String>>,
     cmd_tx: Option<Sender<String>>,
     pending: Option<&'static str>,
@@ -750,6 +752,8 @@ impl Default for App {
             busy: false,
             busy_since: None,
             watchdog_tries: 0,
+            req_seq: 0,
+            active_id: 0,
             rx: None,
             cmd_tx: None,
             pending: None,
@@ -1523,7 +1527,9 @@ impl App {
             self.push_log("❌ Bridge Python chưa sẵn sàng.");
             return false;
         };
-        let req = json!({"id": 1, "cmd": cmd, "args": args}).to_string();
+        self.req_seq = self.req_seq.wrapping_add(1);
+        self.active_id = self.req_seq;
+        let req = json!({"id": self.active_id, "cmd": cmd, "args": args}).to_string();
         self.busy = true;
         self.busy_since = Some(Instant::now());
         self.watchdog_tries = 0;
@@ -2221,6 +2227,9 @@ impl App {
                     self.watchdog_tries = self.watchdog_tries.saturating_add(1);
                     self.progress = 0.0;
                     if !killed && self.watchdog_tries >= 2 {
+                        // Bump active id để mọi response muộn của request cũ bị bỏ qua.
+                        self.req_seq = self.req_seq.wrapping_add(1);
+                        self.active_id = self.req_seq;
                         self.busy = false;
                         self.busy_since = None;
                         self.pending = None;
@@ -2253,16 +2262,29 @@ impl App {
         let mut worker_done = false;
         let mut bridge_failed = false;
         for line in incoming {
-            if line == "__DONE__" {
+            if line == "__DONE__" || line.starts_with("__DONE__:") {
+                if let Some(id) = line
+                    .strip_prefix("__DONE__:")
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
+                    if id != self.active_id {
+                        continue;
+                    }
+                }
                 worker_done = true;
                 self.backend_ok = true;
             } else if line.starts_with("{\"__bridge_fail__\"") {
+                let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                if let Some(id) = v.get("id").and_then(|x| x.as_u64()) {
+                    if id != self.active_id {
+                        continue;
+                    }
+                }
                 bridge_failed = true;
                 if self.cancelling_download && self.pending == Some("download_start") {
                     worker_done = true;
                     continue;
                 }
-                let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                 let msg = v["__bridge_fail__"]
                     .as_str()
                     .unwrap_or("lỗi không rõ")
@@ -2285,6 +2307,13 @@ impl App {
                 }
                 worker_done = true;
             } else if line.starts_with('{') {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if let Some(id) = v.get("id").and_then(|x| x.as_u64()) {
+                        if id != self.active_id {
+                            continue;
+                        }
+                    }
+                }
                 self.handle_json(&line);
             } else {
                 self.push_log(line);
@@ -3306,12 +3335,7 @@ impl App {
         };
         let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
         if let Some(kind) = self.confirm_action {
-            if matches!(
-                kind,
-                "activate_win" | "activate_office" | "activate_both"
-            ) {
-                cols.push(confirm_banner(kind, self.confirm_seq));
-            }
+            cols.push(confirm_banner(kind, self.confirm_seq));
         }
         if let Some(banner) = self.update_banner() {
             cols.push(banner);
@@ -4866,9 +4890,6 @@ impl App {
         .spacing(12));
 
         let mut left: Vec<Element<'_, Message>> = Vec::new();
-        if let Some(kind) = self.confirm_action {
-            left.push(confirm_banner(kind, self.confirm_seq));
-        }
         left.push(tweak_card);
         left.push(tools_card);
         self.two_col(column(left).spacing(12).into(), self.view_activity())
@@ -5005,30 +5026,24 @@ struct BridgeProc {
 }
 
 fn bundled_python() -> Option<PathBuf> {
-    // Cùng một resolver với backend_script: Python luôn nằm cạnh script được chọn.
-    if let Some(script) = find_relative_backend(true) {
-        let py = script
-            .parent()
-            .map(|d| d.join("runtime").join("python").join("python.exe"))
-            .filter(|p| p.is_file());
-        if py.is_some() {
-            return py;
-        }
-    }
-    let dir = standalone_source_dir();
-    if standalone_ready(&dir) {
-        return Some(dir.join("runtime").join("python").join("python.exe"));
-    }
-    None
+    // Cùng một resolver với backend_script (đã cache): Python luôn nằm cạnh script.
+    let script = PathBuf::from(backend_script());
+    script
+        .parent()
+        .map(|d| d.join("runtime").join("python").join("python.exe"))
+        .filter(|p| p.is_file())
 }
 
 fn spawn_bridge_proc() -> Result<BridgeProc, String> {
-    let py = match std::env::var("TOOLBOX_PYTHON")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(bundled_python)
-    {
+    let dev_py = if cfg!(debug_assertions) {
+        std::env::var("TOOLBOX_PYTHON")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    } else {
+        None
+    };
+    let py = match dev_py.or_else(bundled_python) {
         Some(p) => p,
         None => return Err("Không tìm thấy Python backend (runtime/python/python.exe)".to_string()),
     };
@@ -5063,8 +5078,8 @@ fn spawn_bridge_proc() -> Result<BridgeProc, String> {
     })
 }
 
-fn bridge_fail_line(msg: &str) -> String {
-    json!({ "__bridge_fail__": msg }).to_string()
+fn bridge_fail_line(id: u64, msg: &str) -> String {
+    json!({ "__bridge_fail__": msg, "id": id }).to_string()
 }
 
 fn kill_bridge_proc(proc: &mut Option<BridgeProc>) {
@@ -5081,7 +5096,7 @@ fn kill_backend_tree() -> bool {
     if pid == 0 {
         return false;
     }
-    let ok = Command::new("taskkill")
+    let ok = Command::new(system32_exe("taskkill.exe"))
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
@@ -5102,11 +5117,15 @@ fn kill_backend_tree() -> bool {
 fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
     let mut proc = spawn_bridge_proc().ok();
     while let Ok(req) = cmd_rx.recv() {
+        let req_id = serde_json::from_str::<Value>(&req)
+            .ok()
+            .and_then(|v| v.get("id").and_then(|x| x.as_u64()))
+            .unwrap_or(0);
         if proc.is_none() {
             match spawn_bridge_proc() {
                 Ok(p) => proc = Some(p),
                 Err(e) => {
-                    let _ = line_tx.send(bridge_fail_line(&e));
+                    let _ = line_tx.send(bridge_fail_line(req_id, &e));
                     continue;
                 }
             }
@@ -5136,7 +5155,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
         if !sent {
             let msg =
                 send_err.unwrap_or_else(|| "Không ghi được lệnh tới Python bridge".into());
-            let _ = line_tx.send(bridge_fail_line(&msg));
+            let _ = line_tx.send(bridge_fail_line(req_id, &msg));
             continue;
         }
         let mut done = false;
@@ -5156,7 +5175,11 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
                     }
                     if trimmed.starts_with("{\"__bridge_end__\"") {
                         done = true;
-                        let _ = line_tx.send("__DONE__".to_string());
+                        let end_id = serde_json::from_str::<Value>(trimmed)
+                            .ok()
+                            .and_then(|v| v.get("id").and_then(|x| x.as_u64()))
+                            .unwrap_or(req_id);
+                        let _ = line_tx.send(format!("__DONE__:{end_id}"));
                         break;
                     }
                     if line_tx.send(trimmed.to_string()).is_err() {
@@ -5173,6 +5196,7 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
         if !done {
             kill_bridge_proc(&mut proc);
             let _ = line_tx.send(bridge_fail_line(
+                req_id,
                 failure.as_deref().unwrap_or("Bridge Python dừng bất ngờ"),
             ));
         }
@@ -5617,7 +5641,13 @@ fn write_text_atomic(path: &Path, text: &str) -> bool {
         }
         let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::write(path, text).is_ok()
+    // Không ghi thẳng/truncate file đích khi thay atomic thất bại (tránh hỏng dữ liệu).
+    false
+}
+
+fn read_text_auto(path: PathBuf) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(decode_text_file(&bytes))
 }
 
 fn settings_path() -> PathBuf {
@@ -5637,8 +5667,7 @@ fn strip_bom(text: String) -> String {
 }
 
 fn load_settings_value() -> Value {
-    std::fs::read_to_string(settings_path())
-        .ok()
+    read_text_auto(settings_path())
         .map(strip_bom)
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .unwrap_or(Value::Null)
@@ -5646,7 +5675,7 @@ fn load_settings_value() -> Value {
 
 fn load_queue() -> VecDeque<DlJob> {
     let mut q = VecDeque::new();
-    if let Ok(text) = std::fs::read_to_string(queue_path()) {
+    if let Some(text) = read_text_auto(queue_path()) {
         if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&strip_bom(text)) {
             for v in arr {
                 if let Some(job) = DlJob::from_json(&v) {
@@ -5660,7 +5689,7 @@ fn load_queue() -> VecDeque<DlJob> {
 
 fn load_history() -> Vec<HistoryItem> {
     let mut out = Vec::new();
-    if let Ok(text) = std::fs::read_to_string(history_path()) {
+    if let Some(text) = read_text_auto(history_path()) {
         if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&strip_bom(text)) {
             for v in arr {
                 let job = if v["job"].is_object() {
@@ -5997,6 +6026,13 @@ fn decode_text_file(bytes: &[u8]) -> String {
             .filter_map(char::from_u32)
             .collect::<String>();
     }
+    if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return bytes[4..]
+            .chunks_exact(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .filter_map(char::from_u32)
+            .collect::<String>();
+    }
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -6046,6 +6082,14 @@ fn short_url(u: &str, max: usize) -> String {
 }
 
 /// Ghi đè byte bằng 0 trước khi clear để mật khẩu không còn nằm trong RAM.
+fn system32_exe(name: &str) -> String {
+    std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join(name))
+        .filter(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| name.to_string())
+}
+
 fn wipe_secret(s: &mut String) {
     unsafe {
         for b in s.as_mut_vec().iter_mut() {
@@ -6709,7 +6753,7 @@ fn kill_process_tree(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    Command::new("taskkill")
+    Command::new(system32_exe("taskkill.exe"))
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .creation_flags(0x0800_0000)
         .stdout(Stdio::null())
@@ -6790,21 +6834,28 @@ fn has_portable_runtime(script: &std::path::Path) -> bool {
 }
 
 fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
-    let ok = |cand: &PathBuf| cand.is_file() && (!require_runtime || has_portable_runtime(cand));
-    if let Ok(home) = std::env::var("TOOLBOX_HOME") {
-        let home = PathBuf::from(&home);
-        for cand in [
-            home.join(BACKEND_FILE),
-            home.join("source-code").join(BACKEND_FILE),
-        ] {
-            if ok(&cand) {
-                return Some(cand);
+    let standalone = standalone_source_dir();
+    let ok = |cand: &PathBuf| {
+        cand.is_file()
+            && (!require_runtime || has_portable_runtime(cand))
+            && cand.parent() != Some(standalone.as_path())
+    };
+    if cfg!(debug_assertions) {
+        if let Ok(home) = std::env::var("TOOLBOX_HOME") {
+            let home = PathBuf::from(&home);
+            for cand in [
+                home.join(BACKEND_FILE),
+                home.join("source-code").join(BACKEND_FILE),
+            ] {
+                if ok(&cand) {
+                    return Some(cand);
+                }
             }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         // Chỉ nhận layout portable ngay cạnh exe (exe_dir / exe_dir\source-code),
-        // không quét mò mọi thư mục cha.
+        // không quét mò mọi thư mục cha; loại trừ thư mục standalone.
         if let Some(d) = exe.parent() {
             for cand in [
                 d.join(BACKEND_FILE),
@@ -6915,8 +6966,54 @@ fn standalone_ready(dir: &std::path::Path) -> bool {
 
 /// Thay các entry bundle quản lý (backend, runtime, manifest, version) từ staging
 /// vào thư mục cài mà GIỮ NGUYÊN settings/logs/queue/history/Downloads/important_library.
+fn remove_path(p: &std::path::Path) {
+    if let Ok(md) = std::fs::symlink_metadata(p) {
+        if md.is_dir() {
+            let _ = std::fs::remove_dir_all(p);
+        } else {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn swap_managed(
+    staging: &std::path::Path,
+    dir: &std::path::Path,
+    name: &str,
+    old: &std::path::Path,
+) -> bool {
+    let dst = dir.join(name);
+    let dst_exists = dst.symlink_metadata().is_ok();
+    if dst_exists {
+        if !path_not_reparse(&dst) {
+            return false;
+        }
+        if std::fs::rename(&dst, old).is_err() {
+            return false;
+        }
+    }
+    let src = staging.join(name);
+    if std::fs::rename(&src, &dst).is_err() {
+        if dst_exists {
+            let _ = std::fs::rename(old, &dst);
+        }
+        return false;
+    }
+    true
+}
+
+/// Thay c?c entry bundle qu?n l? (backend, runtime, manifest, version) t? staging
+/// v?o th? m?c c?i m? GI? NGUY?N settings/logs/queue/history/Downloads/important_library.
 fn install_staging(staging: &std::path::Path, dir: &std::path::Path) -> bool {
+    if let Some(parent) = dir.parent() {
+        if parent.exists() && !path_not_reparse(parent) {
+            return false;
+        }
+    }
     if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    if !path_not_reparse(dir) {
         return false;
     }
     let pid = std::process::id();
@@ -6924,96 +7021,42 @@ fn install_staging(staging: &std::path::Path, dir: &std::path::Path) -> bool {
     let old_backend = dir.join(format!("toolbox_backend.py.old-{pid}"));
     let old_manifest = dir.join(format!("bundle_manifest.sha256.old-{pid}"));
     let old_ver = dir.join(format!("bundle_version.txt.old-{pid}"));
-    let _ = std::fs::remove_dir_all(&old_runtime);
-    let _ = std::fs::remove_file(&old_backend);
-    let _ = std::fs::remove_file(&old_manifest);
-    let _ = std::fs::remove_file(&old_ver);
-
-    let runtime_dst = dir.join("runtime");
-    let moved_runtime = if runtime_dst.exists() {
-        std::fs::rename(&runtime_dst, &old_runtime).is_ok()
-    } else {
-        false
-    };
-    if runtime_dst.exists() || std::fs::rename(staging.join("runtime"), &runtime_dst).is_err() {
-        if moved_runtime {
-            let _ = std::fs::rename(&old_runtime, &runtime_dst);
+    let entries: [(&str, PathBuf); 4] = [
+        ("runtime", old_runtime.clone()),
+        (BACKEND_FILE, old_backend.clone()),
+        ("bundle_manifest.sha256", old_manifest.clone()),
+        ("bundle_version.txt", old_ver.clone()),
+    ];
+    for (_, old) in &entries {
+        remove_path(old);
+    }
+    let mut done: Vec<(String, PathBuf)> = Vec::new();
+    for (name, old) in &entries {
+        if !swap_managed(staging, dir, name, old) {
+            for (n, o) in done.iter().rev() {
+                let d = dir.join(n);
+                remove_path(&d);
+                if o.symlink_metadata().is_ok() {
+                    let _ = std::fs::rename(o, &d);
+                }
+            }
+            return false;
+        }
+        done.push((name.to_string(), old.clone()));
+    }
+    if !standalone_ready(dir) {
+        for (n, o) in done.iter().rev() {
+            let d = dir.join(n);
+            remove_path(&d);
+            if o.symlink_metadata().is_ok() {
+                let _ = std::fs::rename(o, &d);
+            }
         }
         return false;
     }
-
-    let backend_dst = dir.join(BACKEND_FILE);
-    let moved_backend = if backend_dst.exists() {
-        std::fs::rename(&backend_dst, &old_backend).is_ok()
-    } else {
-        false
-    };
-    if backend_dst.exists() || std::fs::rename(staging.join(BACKEND_FILE), &backend_dst).is_err() {
-        let _ = std::fs::remove_file(&backend_dst);
-        if moved_backend {
-            let _ = std::fs::rename(&old_backend, &backend_dst);
-        }
-        // rollback runtime
-        let _ = std::fs::remove_dir_all(&runtime_dst);
-        if moved_runtime {
-            let _ = std::fs::rename(&old_runtime, &runtime_dst);
-        }
-        return false;
+    for (_, old) in &done {
+        remove_path(old);
     }
-
-    let manifest_dst = dir.join("bundle_manifest.sha256");
-    let moved_manifest = if manifest_dst.exists() {
-        std::fs::rename(&manifest_dst, &old_manifest).is_ok()
-    } else {
-        false
-    };
-    if manifest_dst.exists()
-        || std::fs::rename(staging.join("bundle_manifest.sha256"), &manifest_dst).is_err()
-    {
-        let _ = std::fs::remove_file(&manifest_dst);
-        if moved_manifest {
-            let _ = std::fs::rename(&old_manifest, &manifest_dst);
-        }
-        let _ = std::fs::remove_file(&backend_dst);
-        if moved_backend {
-            let _ = std::fs::rename(&old_backend, &backend_dst);
-        }
-        let _ = std::fs::remove_dir_all(&runtime_dst);
-        if moved_runtime {
-            let _ = std::fs::rename(&old_runtime, &runtime_dst);
-        }
-        return false;
-    }
-
-    let ver_dst = dir.join("bundle_version.txt");
-    let moved_ver = if ver_dst.exists() {
-        std::fs::rename(&ver_dst, &old_ver).is_ok()
-    } else {
-        false
-    };
-    if ver_dst.exists() || std::fs::rename(staging.join("bundle_version.txt"), &ver_dst).is_err() {
-        let _ = std::fs::remove_file(&ver_dst);
-        if moved_ver {
-            let _ = std::fs::rename(&old_ver, &ver_dst);
-        }
-        let _ = std::fs::remove_file(&manifest_dst);
-        if moved_manifest {
-            let _ = std::fs::rename(&old_manifest, &manifest_dst);
-        }
-        let _ = std::fs::remove_file(&backend_dst);
-        if moved_backend {
-            let _ = std::fs::rename(&old_backend, &backend_dst);
-        }
-        let _ = std::fs::remove_dir_all(&runtime_dst);
-        if moved_runtime {
-            let _ = std::fs::rename(&old_runtime, &runtime_dst);
-        }
-        return false;
-    }
-    let _ = std::fs::remove_dir_all(&old_runtime);
-    let _ = std::fs::remove_file(&old_backend);
-    let _ = std::fs::remove_file(&old_manifest);
-    let _ = std::fs::remove_file(&old_ver);
     let _ = std::fs::remove_dir_all(staging);
     true
 }
@@ -7032,6 +7075,12 @@ fn ensure_standalone_backend() {
     let Some(parent) = dir.parent() else {
         return;
     };
+    if parent.exists() && !path_not_reparse(parent) {
+        return;
+    }
+    if dir.symlink_metadata().is_ok() && !path_not_reparse(&dir) {
+        return;
+    }
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
@@ -7074,18 +7123,24 @@ fn ensure_standalone_backend() {
     }
 }
 
+static BACKEND_SCRIPT_CACHE: OnceLock<String> = OnceLock::new();
+
 fn backend_script() -> String {
-    if let Some(p) = find_relative_backend(true) {
-        return p.to_string_lossy().into_owned();
-    }
-    let standalone_dir = standalone_source_dir();
-    if standalone_ready(&standalone_dir) {
-        return standalone_dir.join(BACKEND_FILE).to_string_lossy().into_owned();
-    }
-    if let Some(p) = find_relative_backend(false) {
-        return p.to_string_lossy().into_owned();
-    }
-    BACKEND_FILE.to_string()
+    BACKEND_SCRIPT_CACHE
+        .get_or_init(|| {
+            if let Some(p) = find_relative_backend(true) {
+                return p.to_string_lossy().into_owned();
+            }
+            let standalone_dir = standalone_source_dir();
+            if standalone_ready(&standalone_dir) {
+                return standalone_dir.join(BACKEND_FILE).to_string_lossy().into_owned();
+            }
+            if let Some(p) = find_relative_backend(false) {
+                return p.to_string_lossy().into_owned();
+            }
+            BACKEND_FILE.to_string()
+        })
+        .clone()
 }
 
 fn label(s: &str) -> Element<'static, Message> {
@@ -7883,6 +7938,8 @@ fn main() -> iced::Result {
         return Ok(());
     }
     ensure_standalone_backend();
+    // Resolve + verify backend một lần duy nhất lúc khởi động (cache OnceLock).
+    let _ = backend_script();
     crate::tray::start();
     let (w, h, pos) = load_window_geometry();
     iced::application(App::boot, App::update, App::view)
@@ -8147,6 +8204,11 @@ mod tests {
             u32le.extend_from_slice(&(ch as u32).to_le_bytes());
         }
         assert_eq!(decode_text_file(&u32le), "ok");
+        let mut u32be = vec![0x00, 0x00, 0xFE, 0xFF];
+        for ch in "ok".chars() {
+            u32be.extend_from_slice(&(ch as u32).to_be_bytes());
+        }
+        assert_eq!(decode_text_file(&u32be), "ok");
     }
 
     #[test]

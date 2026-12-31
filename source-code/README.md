@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.2.3** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.2.4** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.2.3 + backend bundle)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.2.4 + backend bundle)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,8 +27,8 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Muốn build lại từ mã nguồn cần đặt sẵn `runtime/python/` (và `psutil`) cạnh `toolbox_backend.py` vì `build.rs` nhúng runtime vào exe; dùng bản `Toolbox-v3.2.3-full.zip` để có đủ.
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.2.3-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc **chỉ cần `Toolbox.exe`** — exe đã nhúng sẵn backend Python + runtime, lần đầu tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code`; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Muốn build lại từ mã nguồn cần đặt sẵn `runtime/python/` (và `psutil`) cạnh `toolbox_backend.py` vì `build.rs` nhúng runtime vào exe; dùng bản `Toolbox-v3.2.4-full.zip` để có đủ.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.2.4-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc **chỉ cần `Toolbox.exe`** — exe đã nhúng sẵn backend Python + runtime, lần đầu tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code`; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -50,13 +50,18 @@ cargo test --release
 ## Tự cập nhật
 
 Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo mặc định:
-`https://api.github.com/repos/venhladamz-star/toobox/releases/latest`.
+`https://api.github.com/repos/venhladamz-star/toobox/releases/latest`; nếu API ẩn danh bị
+rate limit (HTTP 403/429) app tự fallback sang trang GitHub Releases HTML để lấy tag + digest
+sha256 của asset (không cần token).
 
 - **Phát hành bản mới:** tạo GitHub Release với tag dạng `vX.Y.Z` (lớn hơn `APP_VERSION`
   trong `toolbox_backend.py`) và đính kèm asset tên đúng `Toolbox.exe`. GitHub tự tính
   `digest: sha256:...`; app so sánh version, tải exe mới, verify SHA-256 + chữ ký
-  Authenticode (ghim thumbprint publisher, `update_signer.txt` / `TOOLBOX_UPDATE_SIGNER`),
+  Authenticode với thumbprint publisher **ghim cứng** (`DEFAULT_UPDATE_SIGNER`),
   backup `Toolbox.exe.bak`, thay exe và tự rollback nếu bản mới không khởi động.
+  Bản release luôn dùng hằng ghim + URL mặc định; override chỉ dành cho dev/test chạy từ
+  source với `TOOLBOX_ALLOW_UPDATE_OVERRIDE=1` (`update_url.txt`/`update_signer.txt`/
+  `TOOLBOX_UPDATE_URL`/`TOOLBOX_UPDATE_SIGNER` bị bỏ qua trong exe đã đóng gói).
 - **Gói nhiều file (tùy chọn):** đính kèm thêm `Toolbox-update.zip` gồm `Toolbox.exe`,
   `source-code/...`, `checksums.sha256` (mỗi dòng `<sha256>  <đường dẫn>`),
   `checksums.sha256.sig` (RSA-SHA256) và `signer.cer`. App verify chữ ký gói + thumbprint
@@ -64,11 +69,11 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   cài đặt; URL cập nhật bắt buộc HTTPS (chỉ nới HTTP loopback khi test).
 - **Ghi chú:** backend/runtime/tools chỉ tự cập nhật khi có gói zip; không có gói thì chỉ
   thay `Toolbox.exe`. Chữ ký hiện là self-signed nên Windows vẫn có thể cảnh báo SmartScreen.
-- **Đổi nguồn cập nhật:** đặt `source-code\update_url.txt` hoặc biến môi trường
-  `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
-  `{version, url, sha256, notes}`).
+- **Đổi nguồn cập nhật (chỉ dev/test từ source):** đặt `TOOLBOX_ALLOW_UPDATE_OVERRIDE=1`
+  rồi dùng `source-code\update_url.txt` hoặc `TOOLBOX_UPDATE_URL` (URL GitHub repo/release API,
+  hoặc URL `manifest.json` dạng `{version, url, sha256, notes}`). Bản release bỏ qua hoàn toàn.
 
-## Tính năng vận hành (v3.2.0)
+## Tính năng vận hành (v3.2.4)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -86,7 +91,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện (v3.2.3):**
+- **Giao diện (v3.2.4):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -143,6 +148,16 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     bằng `tar.exe` (có kiểm `bundle_version.txt` để tự cập nhật sau auto-update); các tool nặng
     (`ffmpeg/deno/yt-dlp/aria2c`) vẫn tự tải khi cần. Updater dùng `TOOLBOX_EXE_PATH` để thay đúng
     exe đang chạy và cập nhật đúng thư mục source-code đang hoạt động (portable hoặc exe đơn lẻ).
+  - **Audit v3.2.4 (vòng 14 — subagent):** chặn ghi xuyên reparse point khi cài/giải nén standalone
+    (fail-closed + verify lại sau install); gate `TOOLBOX_PYTHON`/`TOOLBOX_HOME` chỉ debug build;
+    cache resolve/verify backend một lần (`OnceLock`, hết rehash 20.75 MB mỗi lần lưu log/settings);
+    `install_staging` chỉ xoá đích sau khi đã tách bản cũ thành công (không mất file gốc);
+    watchdog/request id: id tăng dần + backend echo id mọi event/`__bridge_end__`/fail, UI bỏ
+    response cũ; rollback updater dừng exe+python con trước khi copy `.bak`, kiểm errorlevel,
+    không khởi động bản lỗi; xoá `Toolbox.exe.bak` sau cập nhật thành công; MAS không ghi file
+    tạm nữa (truyền base64 đã verify thẳng vào PowerShell System32); taskkill luôn System32;
+    đọc settings/queue/history UTF-16/32 BOM; UTF-32BE; bỏ ghi thẳng không atomic;
+    confirm banner hiển thị toàn cục mọi tab; docs override đúng; thêm test.
   - **Audit v3.2.3 (vòng 13 — subagent):** sửa Critical mất dữ liệu exe đơn lẻ: chỉ thay các entry
     bundle (`toolbox_backend.py`, `runtime/`, `bundle_manifest.sha256`, `bundle_version.txt`), giữ
     nguyên settings/logs/queue/history/Toolbox Downloads/important_library; verify manifest SHA-256

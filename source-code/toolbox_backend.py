@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.3"
+APP_VERSION = "3.2.4"
 
 
 class DummyStream(io.StringIO):
@@ -4565,6 +4565,27 @@ def _bridge_emit(obj):
     sys.stdout.flush()
 
 
+def _bridge_emit_for(req_id):
+    """Bọc emit để mọi event mang đúng id request (chống response cũ lọt sang lệnh mới)."""
+
+    def emit(obj):
+        if req_id is not None and isinstance(obj, dict) and "id" not in obj:
+            obj = dict(obj)
+            obj["id"] = req_id
+        _bridge_emit(obj)
+
+    return emit
+
+
+def _system32_exe(*parts):
+    """Đường dẫn exe hệ thống trong %SystemRoot%\\System32 (tránh PATH hijack)."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    cand = os.path.join(root, "System32", *parts)
+    if os.path.isfile(cand):
+        return cand
+    return parts[-1]
+
+
 def _bridge_no_window():
     return subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
@@ -4592,7 +4613,6 @@ def _bridge_mas(kind, emit):
         )
         emit({"event": "done", "ok": False, "error": "Office chưa được cài"})
         return
-    script_path = None
     try:
         req = urllib.request.Request(
             MAS_SCRIPT_URL,
@@ -4608,15 +4628,7 @@ def _bridge_mas(kind, emit):
                 "Script MAS đã thay đổi (SHA-256 %s không khớp bản ghim). "
                 "Cập nhật Toolbox để dùng bản mới." % got[:12]
             )
-        fd, script_path = tempfile.mkstemp(prefix="toolbox_mas_", suffix=".ps1")
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
     except Exception as exc:
-        if script_path:
-            try:
-                os.remove(script_path)
-            except OSError:
-                pass
         emit({"event": "line", "text": "✕ " + str(exc)})
         emit({"event": "done", "ok": False, "error": str(exc)})
         return
@@ -4627,14 +4639,17 @@ def _bridge_mas(kind, emit):
                 "text": "Đã xác minh SHA-256 script MAS — chạy powershell %s" % sw,
             }
         )
-        quoted = script_path.replace("'", "''")
-        ps_cmd = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; & '%s' %s" % (
-            quoted,
-            sw,
+        # Không ghi ra file tạm rồi mở lại theo path (tránh TOCTOU): truyền nội dung
+        # đã verify qua base64 trong command line tới PowerShell System32.
+        enc = base64.b64encode(data).decode("ascii")
+        ps_cmd = (
+            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+            "$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')); "
+            "& ([ScriptBlock]::Create($s)) %s" % (enc, sw)
         )
         p = subprocess.run(
             [
-                "powershell",
+                _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe"),
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
@@ -4657,12 +4672,6 @@ def _bridge_mas(kind, emit):
             emit({"event": "done", "ok": False, "error": "mã thoát %s" % p.returncode})
     except Exception as exc:
         emit({"event": "done", "ok": False, "error": str(exc)})
-    finally:
-        if script_path:
-            try:
-                os.remove(script_path)
-            except OSError:
-                pass
 
 
 def _bridge_office_download(kind, emit):
@@ -5556,9 +5565,7 @@ def check_update(manifest_url=None, current_version=None, timeout=10):
     """
     manifest_url = _normalize_update_url(manifest_url or _update_manifest_url() or "")
     if not manifest_url:
-        raise RuntimeError(
-            "Chưa cấu hình URL cập nhật (thêm source-code/update_url.txt hoặc biến TOOLBOX_UPDATE_URL)."
-        )
+        raise RuntimeError("URL cập nhật không hợp lệ.")
     headers = {"User-Agent": "Toolbox-updater"}
     if "api.github.com" in manifest_url.lower():
         headers["Accept"] = "application/vnd.github+json"
@@ -5756,6 +5763,24 @@ def _update_verify_ps(target):
     )
 
 
+def _update_kill_ps(target):
+    """Dừng exe đích (và tiến trình con) trước khi rollback để thay file không bị khoá."""
+    proc_name = os.path.splitext(os.path.basename(target))[0].replace("'", "''")
+    target_ps = target.replace("'", "''")
+    return (
+        "$p = Get-Process -Name '%s' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Path -eq '%s' } | Sort-Object StartTime -Descending | "
+        "Select-Object -First 1; if ($p) { Get-CimInstance Win32_Process | "
+        "Where-Object { $_.ParentProcessId -eq $p.Id } | ForEach-Object { "
+        "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; "
+        "Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }"
+        % (proc_name, target_ps)
+    )
+
+
+PS_SYSTEM = r'"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
+
+
 def stage_update(manifest, pid=None, upd_dir=None):
     """Tải bản mới, verify SHA-256 + chữ ký, tạo script thay file (có backup/rollback)."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -5873,13 +5898,15 @@ def stage_update(manifest, pid=None, upd_dir=None):
             'start "" "%s"' % target,
             "set /a START_TRY=0",
             ":verify_start",
-            'powershell -NoProfile -Command "%s" >nul 2>&1' % _update_verify_ps(target),
+            '%s -NoProfile -Command "%s" >nul 2>&1'
+            % (PS_SYSTEM, _update_verify_ps(target)),
             "if not errorlevel 1 goto verify_ok",
             "set /a START_TRY+=1",
             "if %START_TRY% GEQ 30 goto rollback",
             "ping -n 2 127.0.0.1 >nul",
             "goto verify_start",
             ":verify_ok",
+            'del /Q "%s.bak" 2>nul' % target,
         ]
         lines += verify_lines
         lines += cleanup_lines
@@ -5893,8 +5920,14 @@ def stage_update(manifest, pid=None, upd_dir=None):
             ":rollback",
         ]
         lines += [
+            # Dừng bản mới đang chạy (kèm python con) trước khi khôi phục .bak,
+            # nếu không copy sẽ fail do file bị khoá.
+            '%s -NoProfile -Command "%s" >nul 2>&1'
+            % (PS_SYSTEM, _update_kill_ps(target)),
+            "ping -n 2 127.0.0.1 >nul",
             'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
             % (target, target, target),
+            'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
             'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         ]
         if have_src:
@@ -5903,7 +5936,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 # ghi đè (SRC_APPLIED=1). Restore lỗi thì GIỮ source-code.bak
                 # để người dùng còn bản lành; dùng /E (không /MIR) để không xoá
                 # dữ liệu phát sinh (downloads/settings/tools).
-                'if not "%%SRC_APPLIED%%"=="1" goto rb_keep_bak',
+                'if not "%%SRC_APPLIED%%"=="1" goto rb_clean_bak',
                 'if "%%SRC_BACKUP_OK%%"=="1" goto rb_restore_src',
                 'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
                 % (src_dst, src_dst),
@@ -5919,6 +5952,8 @@ def stage_update(manifest, pid=None, upd_dir=None):
         lines += cleanup_lines
         lines += [
             'start "" "%s"' % target,
+            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+            ":rollback_fail",
             '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ]
         body = "\r\n".join(lines) + "\r\n"
@@ -5978,7 +6013,8 @@ def stage_update(manifest, pid=None, upd_dir=None):
         'start "" "%s"' % target,
         "set /a START_TRY=0",
         ":verify_start",
-        'powershell -NoProfile -Command "%s" >nul 2>&1' % _update_verify_ps(target),
+        '%s -NoProfile -Command "%s" >nul 2>&1'
+        % (PS_SYSTEM, _update_verify_ps(target)),
         "if not errorlevel 1 goto verify_ok",
         "set /a START_TRY+=1",
         "if %START_TRY% GEQ 30 goto rollback",
@@ -5986,13 +6022,19 @@ def stage_update(manifest, pid=None, upd_dir=None):
         "goto verify_start",
         ":verify_ok",
         'del /Q "%s" 2>nul' % tmp_exe,
+        'del /Q "%s.bak" 2>nul' % target,
         '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ":rollback",
+        '%s -NoProfile -Command "%s" >nul 2>&1' % (PS_SYSTEM, _update_kill_ps(target)),
+        "ping -n 2 127.0.0.1 >nul",
         'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
         % (target, target, target),
+        'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'start "" "%s"' % target,
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+        ":rollback_fail",
         '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
     ]
     body = "\r\n".join(lines) + "\r\n"
@@ -6381,10 +6423,11 @@ def bridge_main():
             req_id = req.get("id")
             cmd = req.get("cmd")
             if cmd in stream_cmds:
+                emit_req = _bridge_emit_for(req_id)
                 try:
-                    _bridge_dispatch_stream(cmd, req.get("args") or {}, _bridge_emit)
+                    _bridge_dispatch_stream(cmd, req.get("args") or {}, emit_req)
                 except Exception as exc:
-                    _bridge_emit({"event": "done", "ok": False, "error": str(exc)})
+                    emit_req({"event": "done", "ok": False, "error": str(exc)})
             else:
                 out = {"id": req_id, "ok": True, "data": bridge_handle(req)}
                 sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
@@ -6403,7 +6446,9 @@ def bridge_main():
                 break
         finally:
             try:
-                sys.stdout.write('{"__bridge_end__": true}\n')
+                sys.stdout.write(
+                    json.dumps({"__bridge_end__": True, "id": req_id}) + "\n"
+                )
                 sys.stdout.flush()
             except Exception:
                 break
