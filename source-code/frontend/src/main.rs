@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.6";
+const APP_VERSION: &str = "3.2.7";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -2864,8 +2864,10 @@ impl App {
                 }
             }
             Message::ToggleRestorePoint => {
-                self.restore_point = !self.restore_point;
-                self.save_settings();
+                if self.confirm_action != Some("apply_tweaks") {
+                    self.restore_point = !self.restore_point;
+                    self.save_settings();
+                }
             }
             Message::ApplyTweaks => {
                 if self.busy {
@@ -5056,7 +5058,7 @@ fn spawn_bridge_proc() -> Result<BridgeProc, String> {
         return Err("Backend chưa sẵn sàng hoặc chưa xác minh được (bundle/source-code).".to_string());
     }
     let mut cmd = Command::new(&py);
-    cmd.args(["-B", "-X", "utf8", &script, "--bridge"])
+    cmd.args(["-I", "-B", "-X", "utf8", &script, "--bridge"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -6099,11 +6101,11 @@ fn short_url(u: &str, max: usize) -> String {
 
 /// Ghi đè byte bằng 0 trước khi clear để mật khẩu không còn nằm trong RAM.
 fn system32_exe(name: &str) -> String {
-    std::env::var_os("SystemRoot")
+    let cand = std::env::var_os("SystemRoot")
         .map(|r| PathBuf::from(r).join("System32").join(name))
-        .filter(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| name.to_string())
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows\\System32").join(name));
+    // Không fallback tên trần theo PATH; nếu thiếu thì Command::new sẽ fail-closed.
+    cand.to_string_lossy().into_owned()
 }
 
 fn wipe_secret(s: &mut String) {
@@ -6977,7 +6979,44 @@ fn standalone_ready(dir: &std::path::Path) -> bool {
         }
         count += 1;
     }
-    count > 0 && seen_backend && seen_py
+    if !(count > 0 && seen_backend && seen_py) {
+        return false;
+    }
+    // Reject m?i file th?a trong runtime/ (vd evil.pth/sitecustomize.py) kh?ng c? trong manifest.
+    let expected: std::collections::HashSet<String> = manifest_text
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1).map(|s| s.to_string()))
+        .collect();
+    fn walk_runtime(
+        dir: &std::path::Path,
+        cur: &std::path::Path,
+        expected: &std::collections::HashSet<String>,
+    ) -> bool {
+        let Ok(rd) = std::fs::read_dir(cur) else {
+            return false;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !path_not_reparse(&p) {
+                return false;
+            }
+            if p.is_dir() {
+                if !walk_runtime(dir, &p, expected) {
+                    return false;
+                }
+            } else {
+                let rel = p
+                    .strip_prefix(dir)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if !expected.contains(&rel) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    walk_runtime(dir, &dir.join("runtime"), &expected)
 }
 
 /// Thay các entry bundle quản lý (backend, runtime, manifest, version) từ staging

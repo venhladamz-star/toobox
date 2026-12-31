@@ -1056,6 +1056,9 @@ def test_update(mod):
                 and "SRC_APPLIED" in script_pkg
                 and "TARGET_NEW" in script_pkg
                 and ":rollback_fail" in script_pkg
+                and "%%" not in script_pkg
+                and 'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail'
+                in script_pkg
                 and "/MIR" not in script_pkg
                 and "set SRC_APPLIED=1" in script_pkg
                 and "BAK_OK" in script_pkg

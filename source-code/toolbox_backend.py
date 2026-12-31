@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.6"
+APP_VERSION = "3.2.7"
 
 
 class DummyStream(io.StringIO):
@@ -511,6 +511,7 @@ def _fetch_to_file(url, headers, dest, on_chunk=None, timeout=60):
     _assert_no_reparse(dest)
     req = urllib.request.Request(url, headers=headers or {"User-Agent": BROWSER_UA})
     tmp = dest + ".part"
+    _assert_no_reparse(tmp)
     n = 0
     total = None
     try:
@@ -4580,11 +4581,11 @@ def _bridge_emit_for(req_id):
 
 
 def _system32_exe(*parts):
-    """???ng d?n exe h? th?ng trong %SystemRoot%\\System32 (tr?nh PATH hijack)."""
-    root = os.environ.get("SystemRoot") or r"C:\\Windows"
+    """Đường dẫn exe hệ thống trong %SystemRoot%\\System32 (tránh PATH hijack)."""
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
     cand = os.path.join(root, "System32", *parts)
     if not os.path.isfile(cand):
-        raise RuntimeError("Kh?ng t?m th?y %s trong System32" % parts[-1])
+        raise RuntimeError("Không tìm thấy %s trong System32" % parts[-1])
     return cand
 
 
@@ -4596,11 +4597,11 @@ def _path_is_reparse(path):
         attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
         return attrs != 0xFFFFFFFF and bool(attrs & 0x400)
     except Exception:
-        return False
+        return True
 
 
 def _assert_no_reparse(path):
-    """Fail-closed n?u b?t k? th?nh ph?n t?n t?i n?o c?a path l? reparse point."""
+    """Fail-closed nếu bất kỳ thành phần tồn tại nào của path là reparse point."""
     p = os.path.abspath(str(path))
     drive, rest = os.path.splitdrive(p)
     cur = drive + os.sep
@@ -4610,7 +4611,7 @@ def _assert_no_reparse(path):
         cur = os.path.join(cur, part)
         if os.path.lexists(cur) and _path_is_reparse(cur):
             raise RuntimeError(
-                "???ng d?n ch?a reparse point/journal kh?ng an to?n: %s" % cur
+                "Đường dẫn chứa reparse point/journal không an toàn: %s" % cur
             )
 
 
@@ -4623,7 +4624,7 @@ MAS_SCRIPT_URL = "https://get.activated.win"
 # Script đổi bản -> hash lệch -> fail-closed, chỉ chạy script đã xác minh SHA-256.
 MAS_SCRIPT_SHA256 = "30ff8608863bd4d1a3bd2f5907ac1cfd9e88a89ba3ff4847fd6e6951f9cab7b7"
 # Base64 trong command line PowerShell: ~24KB script -> ~32K ký tự (giới hạn CreateProcess).
-MAS_SCRIPT_MAX_BYTES = 24576
+MAS_SCRIPT_MAX_BYTES = 24000
 
 
 def _verify_mas_script(data):
@@ -5792,6 +5793,7 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
             dest = os.path.join(pkg_dir, *rel.split("/"))
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             _assert_no_reparse(os.path.dirname(dest))
+            _assert_no_reparse(dest)
             with open(dest, "wb") as f:
                 f.write(data)
     exe = os.path.join(pkg_dir, "Toolbox.exe")
@@ -5831,9 +5833,9 @@ def _update_kill_ps(target):
         "$ids = @($p.Id); $changed = $true; while ($changed) { $changed = $false; "
         "foreach ($proc in $all) { if (($ids -contains $proc.ParentProcessId) -and "
         "($ids -notcontains $proc.ProcessId)) { $ids += $proc.ProcessId; $changed = $true } }; }; "
-        "foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }; "
-        "Start-Sleep -Milliseconds 800 }"
-        % (proc_name, target_ps)
+        "foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; "
+        "try { Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue } catch {} }; }}"
+        "Start-Sleep -Milliseconds 500 }" % (proc_name, target_ps)
     )
 
 
@@ -5993,8 +5995,9 @@ def stage_update(manifest, pid=None, upd_dir=None):
             "ping -n 2 127.0.0.1 >nul",
             'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
             % (target, target, target),
-            'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
+            'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
             'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
+            'if "%%BAK_OK%%"=="0" if exist "%s" goto rollback_fail' % target,
             'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         ]
         if have_src:
@@ -6002,8 +6005,8 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 # Chỉ khôi phục / xoá source-code khi script ĐÃ thực sự bắt đầu
                 # ghi đè (SRC_APPLIED=1). Restore lỗi thì GIỮ source-code.bak
                 # và KHÔNG khởi động lại; dùng /E (không /MIR).
-                'if not "%%SRC_APPLIED%%"=="1" goto rb_clean_bak',
-                'if "%%SRC_BACKUP_OK%%"=="1" goto rb_restore_src',
+                'if not "%SRC_APPLIED%"=="1" goto rb_clean_bak',
+                'if "%SRC_BACKUP_OK%"=="1" goto rb_restore_src',
                 'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
                 % (src_dst, src_dst),
                 "goto rb_clean_bak",
@@ -6097,8 +6100,9 @@ def stage_update(manifest, pid=None, upd_dir=None):
         "ping -n 2 127.0.0.1 >nul",
         'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
         % (target, target, target),
-        'if "%%BAK_OK%%"=="1" if errorlevel 1 goto rollback_fail',
+        'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
         'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
+        'if "%%BAK_OK%%"=="0" if exist "%s" goto rollback_fail' % target,
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'if not exist "%s" goto rollback_fail' % target,
