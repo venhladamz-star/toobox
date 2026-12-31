@@ -1,4 +1,4 @@
-# Toolbox Rust UI — Design contract (v3.1.11)
+# Toolbox Rust UI — Design contract (v3.2.0)
 
 Nguồn cảm hứng: **Swiss Minimalism + quiet chrome** (Linear 2026, Raycast command bar/settings,
 Appian “tránh card lồng card”, NN/g progressive disclosure).
@@ -10,9 +10,9 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
   kích hoạt, tinh chỉnh sau cài Win, đăng ký học VNU.
 - **One action:** chọn tab ở sidebar → làm đúng 1 việc ở cột trái → theo dõi Trạng thái / Nhật ký bên phải.
 - **Must have:** 5 tab đầy đủ chức năng, tiến độ + log thật, trạng thái Windows/Office thật, xác nhận
-  thao tác nguy hiểm rõ ràng, phím tắt + bảng lệnh, drawer Cài đặt, giảm chuyển động.
-- **Must avoid:** nhiều màu theo tab, chữ dưới 4.5:1, card lồng card, viền thừa, animation không tôn
-  trọng “Giảm chuyển động”, chữ nhấp nháy do reset state khi overlay đổi slot.
+  thao tác nguy hiểm rõ ràng, phím tắt + bảng lệnh, drawer Cài đặt.
+- **Must avoid:** nhiều màu theo tab, chữ dưới 4.5:1, card lồng card, viền thừa, animation/chuyển
+  động, chữ nhấp nháy do reset state khi overlay đổi slot.
 - **References:** Linear (sidebar tối/dịu hơn nội dung, pill gọn), Raycast (command bar `Ctrl+K`,
   settings dạng panel, toast góc dưới), Stripe (card phẳng, nhịp 4/8px).
 
@@ -32,7 +32,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 | `accent` | `#2563EB` | `#60A5FA` | focus, progress, chip bản mới (≥4.5:1 trên card) |
 | `violet / violet_deep` | `#7C3AED / #6D28D9` | `#7D4CE6 / #6D28D9` | nút primary/CTA |
 | `success / warn / danger` | `#047857 / #B45309 / #B91C1C` | `#4ADE80 / #FBBF24 / #F87171` | trạng thái, log, cảnh báo (danger trên nền tint 8% ≥4.5:1) |
-| `scrim` | `#05080F` | `#05080F` | nền mờ sau drawer/palette (alpha 0.32 / 0.55·t) |
+| `scrim` | `#05080F` | `#05080F` | nền mờ sau drawer/palette (alpha 0.32 / 0.55) |
 
 ## Typography & spacing
 
@@ -44,7 +44,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 ## Layout (cửa sổ 980×620 tối thiểu; mặc định ~1160×675)
 
-- **Sidebar** rộng 232px (thu gọn 76px, spring `iced_anim` 240ms): logo + tên + version + nút thu gọn;
+- **Sidebar** rộng 232px (thu gọn 76px, đổi tức thì không animation): logo + tên + version + nút thu gọn;
   pill điều hướng 01–05 (active nền `hover_blue`, badge nhẹ, không viền); footer 2 hàng nút
   (Giao diện/Cài đặt · Cập nhật/Ẩn tray) + gợi ý `Ctrl+K`/`Ctrl+B`. Bản thu gọn: badge 01–05 +
   4 nút chữ ngắn Lệnh / Tối-Sáng / Cài / Ẩn.
@@ -57,26 +57,16 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
   mặc định**, nút “Ghi chú & thuật ngữ (9 mục)” ngay dưới card nguồn tải.
 - **Overlay (stack 4 slot cố định `[base, settings, toast, palette]`):**
   - **Cài đặt:** drawer phải 380px, backdrop mờ 32%, đóng bằng nút / `Esc` / click nền.
-  - **Toast:** stack góc dưới-phải, trượt vào 220ms, tự ẩn 5.2s (có nút hành động), tối đa 4, nút ✕.
-  - **Bảng lệnh `Ctrl+K`:** overlay giữa 560px, mở bằng spring, tự focus input, lọc không dấu tiếng
+  - **Toast:** stack góc dưới-phải, hiện tĩnh (không trượt/mờ), tự ẩn 5.2s (có nút hành động), tối đa 4, nút ✕.
+  - **Bảng lệnh `Ctrl+K`:** overlay giữa 560px, mở tức thì, tự focus input, lọc không dấu tiếng
     Việt, `↑/↓` chọn, `Enter` chạy, `Esc` đóng; slot cố định để không mất focus khi toast ẩn/hiện.
-  - **Skeleton:** shimmer khi backend chưa ping xong (`boot_ready = false`), tự tắt khi xong.
+  - **Skeleton:** tĩnh khi backend chưa ping xong (`boot_ready = false`), tự tắt khi xong.
 
-## Motion tokens
+## Chuyển động
 
-| Token | Giá trị | Dùng cho |
-|---|---|---|
-| `MOTION_FAST_MS` | 120ms | hover/press nút (spring `iced_anim::widget::button`) |
-| `MOTION_BASE_MS` | 180ms | crossfade + trượt tab (ease-out cubic, 10px) |
-| `MOTION_SLOW_MS` | 260ms | spring mở bảng lệnh (damping ~0.85) |
-| sidebar spring | 240ms, damping 0.92 | thu gọn/mở rộng 232 ↔ 76px |
-| toast | 220ms vào / 350ms mờ cuối | trượt từ phải 46px |
-| skeleton | sin 5.5 rad/s | nhịp sáng tối thanh placeholder |
-
-- `Giảm chuyển động` (Cài đặt, lưu `settings.json`) → mọi mode chuyển `Motion::INSTANT`, iced_anim
-  `disabled(true)`, crossfade t = 1 tức thì.
-- Không animation chạy khi nghỉ: subscription `motion_tick` chỉ bật khi skeleton/toast/focus chờ,
-  `watch` chỉ bật khi `tray_close = true`, `tick` chỉ khi đang bận.
+- **Không animation:** đã gỡ `iced_anim`/spring/crossfade/shimmer; mọi trạng thái đổi tức thì.
+- Sub `ui_tick` chỉ bật khi còn toast cần hết hạn hoặc chờ focus palette; `watch` chỉ bật khi
+  `tray_close = true`; `tick` chỉ khi đang bận.
 
 ## Component states
 
@@ -93,7 +83,7 @@ Appian “tránh card lồng card”, NN/g progressive disclosure).
 
 Trạng thái không chỉ dựa vào màu: dot + nhãn chữ (“Đã kích hoạt” / “Chưa kích hoạt” / “Không kiểm tra được”).
 
-## Tải file & phản hồi (v3.1.11)
+## Tải file & phản hồi (v3.2.0)
 
 - **Nhập link:** ô URL + nút Dán + chip **CLIPBOARD** (gợi ý link, có nút “Dùng link này” / ✕) + kéo-thả file
   `.txt/.list/.urls` chứa danh sách link (banner “Thả file .txt…” khi hover file).

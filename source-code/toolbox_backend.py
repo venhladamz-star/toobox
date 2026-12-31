@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.11"
+APP_VERSION = "3.2.0"
 
 
 class DummyStream(io.StringIO):
@@ -5596,8 +5596,14 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
 def stage_update(manifest, pid=None, upd_dir=None):
     """Tải bản mới, verify SHA-256 + chữ ký, tạo script thay file (có backup/rollback)."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    target = os.path.abspath(os.path.join(base_dir, "..", "Toolbox.exe"))
-    target_dir = os.path.dirname(target)
+    target = ""
+    env_exe = str(os.environ.get("TOOLBOX_EXE_PATH") or "").strip()
+    if env_exe:
+        cand = os.path.abspath(env_exe)
+        if os.path.isabs(cand) and cand.lower().endswith(".exe"):
+            target = cand
+    if not target:
+        target = os.path.abspath(os.path.join(base_dir, "..", "Toolbox.exe"))
     # Thư mục random mỗi lần (không dùng chung %TEMP%\ToolboxUpdate cố định)
     # để giảm TOCTOU; frontend kiểm tra hash script trước khi chạy.
     if upd_dir is None:
@@ -5632,8 +5638,10 @@ def stage_update(manifest, pid=None, upd_dir=None):
         pkg_dir, got = _stage_update_package(pkg_url, pkg_sha, upd_dir)
         new_exe = os.path.join(pkg_dir, "Toolbox.exe")
         pkg_src = os.path.join(pkg_dir, "source-code")
-        src_dst = os.path.join(target_dir, "source-code")
-        src_bak = os.path.join(target_dir, "source-code.bak")
+        # source-code đang chạy (portable: <exe_dir>\source-code; exe đơn lẻ:
+        # %LOCALAPPDATA%\Toolbox\source-code) — luôn cập nhật đúng thư mục này.
+        src_dst = base_dir
+        src_bak = base_dir.rstrip("\\/") + ".bak"
         have_src = os.path.isdir(pkg_src)
         cleanup_lines = [
             'if exist "%s" rmdir /S /Q "%s" 2>nul' % (pkg_dir, pkg_dir),

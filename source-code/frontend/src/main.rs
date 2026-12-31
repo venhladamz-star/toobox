@@ -22,10 +22,6 @@ use iced::{
     Background, Border, Color, Degrees, Element, Font, Gradient, Length, Padding, Shadow,
     Subscription, Task, Theme, Vector,
 };
-use iced_anim::widget::button as anim_button;
-use iced_anim::{
-    Animated, Animation as MotionView, AnimationBuilder, Event as AnimEvent, spring::Motion,
-};
 
 // ── Design tokens: Swiss Minimalism light + dark mode (pal() theo DARK_MODE)
 struct Palette {
@@ -122,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.11";
+const APP_VERSION: &str = "3.2.0";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -233,13 +229,9 @@ const APP_GROUPS: [(&str, &str); 4] = [
     ("tools", "TIỆN ÍCH"),
 ];
 
-// ── Motion system ──────────────────────────────────────────────────────
-// Token thời lượng theo khuyến nghị 2026: hover/press 120–150ms, chuyển cảnh 180–260ms.
+// ── Layout & timing (không animation/chuyển động) ─────────────────────
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
-const MOTION_FAST_MS: u64 = 120;
-const MOTION_BASE_MS: u64 = 180;
-const MOTION_SLOW_MS: u64 = 260;
 const TOAST_LIFE_MS: u64 = 5200;
 const PALETTE_ROWS: usize = 8;
 const MAX_DOWNLOAD_RETRIES: u8 = 2;
@@ -444,14 +436,13 @@ struct PaletteCmd {
     keywords: &'static str,
 }
 
-const PALETTE_CMDS: [PaletteCmd; 25] = [
+const PALETTE_CMDS: [PaletteCmd; 24] = [
     PaletteCmd { id: "tab0", group: "Đi tới", title: "Tải Nhạc / Video", keys: "Ctrl+1", keywords: "download nhac video tai link" },
     PaletteCmd { id: "tab1", group: "Đi tới", title: "Tải Ứng Dụng", keys: "Ctrl+2", keywords: "app ung dung tai" },
     PaletteCmd { id: "tab2", group: "Đi tới", title: "Kích Hoạt Windows / Office", keys: "Ctrl+3", keywords: "activate kich hoat windows office mas" },
     PaletteCmd { id: "tab3", group: "Đi tới", title: "Sau Cài Win — Tối ưu an toàn", keys: "Ctrl+4", keywords: "sau cai win tweak toi uu an toan restore" },
     PaletteCmd { id: "tab4", group: "Đi tới", title: "Đăng Ký Học VNU", keys: "Ctrl+5", keywords: "vnu dang ky hoc lich bang lop" },
     PaletteCmd { id: "theme", group: "Giao diện", title: "Đổi giao diện Sáng / Tối", keys: "Ctrl+D", keywords: "theme dark light sang toi giao dien" },
-    PaletteCmd { id: "motion", group: "Giao diện", title: "Bật / tắt Giảm chuyển động", keys: "", keywords: "motion animation reduce giam chuyen dong" },
     PaletteCmd { id: "sidebar", group: "Giao diện", title: "Thu gọn / mở rộng thanh bên", keys: "Ctrl+B", keywords: "sidebar collapse expand thanh ben" },
     PaletteCmd { id: "settings", group: "Cài đặt", title: "Mở / đóng bảng Cài đặt", keys: "", keywords: "settings cai dat tray notifications thong bao" },
     PaletteCmd { id: "check_update", group: "Cập nhật", title: "Kiểm tra bản cập nhật", keys: "", keywords: "update cap nhat phien ban github" },
@@ -564,17 +555,14 @@ enum Message {
     DeleteRestorePoint,
     CloseRequested(iced::window::Id),
     Tick,
-    MotionTick,
+    UiTick,
     SidebarToggle,
-    ToggleReduceMotion,
     PaletteOpen,
     PaletteClose,
     PaletteQuery(String),
     PaletteMove(i32),
     PaletteExecute,
     PaletteCommand(&'static str),
-    PaletteAnim(AnimEvent<f32>),
-    TabAnim(AnimEvent<f32>),
     ToastDismiss(u64),
     ToggleNotes,
     DismissOverlay,
@@ -743,16 +731,12 @@ struct App {
     vnu_pw: String,
     vnu_html_path: String,
     vnu_report: String,
-    // Motion system
+    // UI state (không animation)
     boot_ready: bool,
-    boot_at: Instant,
-    reduce_motion: bool,
     sidebar_collapsed: bool,
-    tab_fade: Animated<f32>,
     palette_open: bool,
     palette_query: String,
     palette_index: usize,
-    palette_progress: Animated<f32>,
     palette_focus_due: Option<Instant>,
     toasts: Vec<Toast>,
     toast_seq: u64,
@@ -838,21 +822,10 @@ impl Default for App {
             vnu_html_path: String::new(),
             vnu_report: String::new(),
             boot_ready: false,
-            boot_at: Instant::now(),
-            reduce_motion: false,
             sidebar_collapsed: false,
-            tab_fade: Animated::transition(
-                1.0,
-                iced_anim::transition::Easing::EASE_OUT
-                    .with_duration(Duration::from_millis(MOTION_BASE_MS)),
-            ),
             palette_open: false,
             palette_query: String::new(),
             palette_index: 0,
-            palette_progress: Animated::spring(
-                0.0,
-                Motion::SNAPPY.with_duration(Duration::from_millis(MOTION_SLOW_MS)),
-            ),
             palette_focus_due: None,
             toasts: Vec::new(),
             toast_seq: 0,
@@ -886,8 +859,6 @@ impl App {
         app.tray_close = st["tray_close"].as_bool().unwrap_or(false);
         app.notifications = st["notifications"].as_bool().unwrap_or(true);
         app.sidebar_collapsed = st["sidebar_collapsed"].as_bool().unwrap_or(false);
-        app.reduce_motion = st["reduce_motion"].as_bool().unwrap_or(false);
-        REDUCE_MOTION.store(app.reduce_motion, Ordering::Relaxed);
         app.download_queue = load_queue();
         // Cấp id ổn định cho job nạp từ queue.json (tránh trùng id cũ).
         for job in app.download_queue.iter_mut() {
@@ -933,7 +904,6 @@ impl App {
             "tray_close": self.tray_close,
             "notifications": self.notifications,
             "sidebar_collapsed": self.sidebar_collapsed,
-            "reduce_motion": self.reduce_motion,
             "restore_point": self.restore_point,
             "window": {
                 "w": self.win_size.0,
@@ -1005,12 +975,6 @@ impl App {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
-        if reduce_motion() {
-            self.palette_progress.update(AnimEvent::SettleAt(1.0));
-        } else {
-            self.palette_progress.update(AnimEvent::SettleAt(0.0));
-            self.palette_progress.update(AnimEvent::Target(1.0));
-        }
         // Focus ngay khi widget vừa được dựng; thêm nhịp retry sau ~60ms cho chắc.
         self.palette_focus_due = Some(Instant::now() + Duration::from_millis(60));
     }
@@ -1051,9 +1015,6 @@ impl App {
             }
             "theme" => {
                 let _ = self.update(Message::ToggleTheme);
-            }
-            "motion" => {
-                let _ = self.update(Message::ToggleReduceMotion);
             }
             "sidebar" => {
                 let _ = self.update(Message::SidebarToggle);
@@ -2489,14 +2450,10 @@ impl App {
         } else {
             Subscription::none()
         };
-        // Chỉ tick khi skeleton/toast/focus palette đang chờ (tự tắt khi rảnh → 0 CPU).
-        // Giảm chuyển động: skeleton tĩnh, không cần tick 33ms; toast chỉ cần nhịp 250ms để hết hạn.
-        let motion_needed = (!state.boot_ready && !reduce_motion())
-            || !state.toasts.is_empty()
-            || state.palette_focus_due.is_some();
-        let motion_tick = if motion_needed {
-            let ms = if reduce_motion() { 250 } else { 33 };
-            iced::time::every(Duration::from_millis(ms)).map(|_| Message::MotionTick)
+        // Chỉ tick khi còn toast cần hết hạn hoặc đang chờ focus palette (tự tắt khi rảnh → 0 CPU).
+        let ui_needed = !state.toasts.is_empty() || state.palette_focus_due.is_some();
+        let ui_tick = if ui_needed {
+            iced::time::every(Duration::from_millis(100)).map(|_| Message::UiTick)
         } else {
             Subscription::none()
         };
@@ -2510,7 +2467,7 @@ impl App {
             win_events,
             auto_update,
             watch,
-            motion_tick,
+            ui_tick,
         ])
     }
 
@@ -2520,13 +2477,6 @@ impl App {
                 let next = i.min(4);
                 if next != self.tab {
                     self.tab = next;
-                    // Crossfade + trượt nhẹ nội dung tab (iced_anim, tôn trọng Giảm chuyển động).
-                    if reduce_motion() {
-                        self.tab_fade.update(AnimEvent::SettleAt(1.0));
-                    } else {
-                        self.tab_fade.update(AnimEvent::SettleAt(0.0));
-                        self.tab_fade.update(AnimEvent::Target(1.0));
-                    }
                 }
                 if self.tab == 2 && !self.busy && !self.win_known {
                     self.start_backend("windows_status", json!({}));
@@ -3187,7 +3137,7 @@ impl App {
                 }
             }
             Message::Tick => self.on_tick(),
-            Message::MotionTick => {
+            Message::UiTick => {
                 self.toasts
                     .retain(|t| t.born.elapsed() < Duration::from_millis(TOAST_LIFE_MS));
                 if let Some(due) = self.palette_focus_due {
@@ -3209,26 +3159,6 @@ impl App {
                 } else {
                     "• Đã mở rộng thanh bên (Ctrl+B để thu gọn)."
                 });
-            }
-            Message::ToggleReduceMotion => {
-                self.reduce_motion = !self.reduce_motion;
-                REDUCE_MOTION.store(self.reduce_motion, Ordering::Relaxed);
-                self.save_settings();
-                if self.reduce_motion {
-                    self.toast(
-                        ToastKind::Info,
-                        "Giảm chuyển động: BẬT",
-                        "Tắt animation và hiệu ứng chuyển cảnh.",
-                    );
-                    self.push_log("• Đã bật Giảm chuyển động.");
-                } else {
-                    self.toast(
-                        ToastKind::Info,
-                        "Giảm chuyển động: TẮT",
-                        "Đã bật lại animation mượt.",
-                    );
-                    self.push_log("• Đã tắt Giảm chuyển động.");
-                }
             }
             Message::PaletteOpen => {
                 if self.palette_open {
@@ -3260,8 +3190,6 @@ impl App {
                 self.close_palette();
                 self.run_command(id);
             }
-            Message::PaletteAnim(ev) => self.palette_progress.update(ev),
-            Message::TabAnim(ev) => self.tab_fade.update(ev),
             Message::ToastDismiss(id) => self.toasts.retain(|t| t.id != id),
             Message::ToggleNotes => self.show_notes = !self.show_notes,
             Message::DismissOverlay => {
@@ -3335,13 +3263,7 @@ impl App {
         let body: Element<'_, Message> = if !self.boot_ready {
             self.skeleton_view()
         } else {
-            MotionView::new(
-                &self.tab_fade,
-                self.tab_body(self.tab, *self.tab_fade.value()),
-            )
-            .on_update(Message::TabAnim)
-            .disabled(reduce_motion())
-            .into()
+            self.tab_body(self.tab)
         };
         let mut cols: Vec<Element<'_, Message>> = vec![self.view_header()];
         if let Some(banner) = self.update_banner() {
@@ -3383,48 +3305,20 @@ impl App {
             .into()
     }
 
-    // Nội dung tab + crossfade/trượt nhẹ theo tiến độ iced_anim (t: 0 → 1).
-    fn tab_body(&self, tab: usize, t: f32) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match tab {
+    // Nội dung tab (chuyển tab tức thì, không hiệu ứng chuyển động).
+    fn tab_body(&self, tab: usize) -> Element<'_, Message> {
+        match tab {
             0 => self.view_download(),
             1 => self.view_apps(),
             2 => self.view_activate(),
             3 => self.view_tweaks(),
             _ => self.view_vnu(),
-        };
-        let eased = ease_out_cubic(t);
-        let y = (1.0 - eased) * 10.0;
-        let veil = container(space::horizontal())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(with_alpha(pal().bg_top, (1.0 - eased) * 0.85).into()),
-                ..Default::default()
-            });
-        stack(vec![
-            container(content)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .padding(Padding {
-                    top: y,
-                    ..Padding::ZERO
-                })
-                .into(),
-            veil.into(),
-        ])
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        }
     }
 
-    // Skeleton shimmer khi backend còn khởi động (boot_ready = false).
+    // Skeleton tĩnh khi backend còn khởi động (boot_ready = false).
     fn skeleton_view(&self) -> Element<'_, Message> {
-        let elapsed = self.boot_at.elapsed().as_secs_f32();
-        let pulse = if reduce_motion() {
-            0.35
-        } else {
-            0.5 + 0.5 * (elapsed * 5.5).sin()
-        };
+        let pulse = 0.35_f32;
         let base = pal().card_hi;
         let hi = mix(base, pal().border_strong, 0.10 + 0.30 * pulse);
         let bar = |w: Length, h: f32, c: Color| -> Element<'static, Message> {
@@ -3583,12 +3477,7 @@ impl App {
                     .width(Length::Fill)
                     .height(Length::Fixed(1.0))
                     .style(divider_style),
-                field_label("GIAO DIỆN & CHUYỂN ĐỘNG"),
-                opt_check(
-                    "Giảm chuyển động (tắt animation, chuyển cảnh tức thì)",
-                    self.reduce_motion,
-                    Message::ToggleReduceMotion,
-                ),
+                field_label("GIAO DIỆN"),
                 row![
                     btn_small_secondary(
                         if self.dark_theme {
@@ -3643,19 +3532,7 @@ impl App {
         } else {
             SIDEBAR_W
         };
-        let motion = if reduce_motion() {
-            Motion::INSTANT
-        } else {
-            Motion::SMOOTH
-                .with_duration(Duration::from_millis(240))
-                .with_damping(0.92)
-        };
-        let this = self;
-        AnimationBuilder::new(target, move |w| this.sidebar_at(w))
-            .animates_layout(true)
-            .animation(motion)
-            .disabled(reduce_motion())
-            .into()
+        self.sidebar_at(target)
     }
 
     // Thanh bên "quiet chrome": ít viền, ít nút, footer gọn — nội dung chính nổi bật.
@@ -3758,25 +3635,11 @@ impl App {
         .into()
     }
 
-    // Lớp toast stack (góc dưới-phải): trượt vào từ phải, mờ dần khi hết hạn — không che header.
+    // Lớp toast stack (góc dưới-phải): hiển thị tĩnh, không hiệu ứng trượt/mờ.
     fn toast_layer(&self) -> Element<'_, Message> {
-        let now = Instant::now();
         let mut items: Vec<Element<'_, Message>> = Vec::new();
         for t in self.toasts.iter() {
-            let age = now.saturating_duration_since(t.born).as_secs_f32();
-            let (enter, exit) = if reduce_motion() {
-                (1.0, 1.0)
-            } else {
-                let enter = ease_out_cubic(age / 0.22);
-                let life = TOAST_LIFE_MS as f32 / 1000.0;
-                let exit = if age > life - 0.35 {
-                    1.0 - ease_out_cubic((age - (life - 0.35)) / 0.35)
-                } else {
-                    1.0
-                };
-                (enter, exit)
-            };
-            let tt = (enter * exit).clamp(0.0, 1.0);
+            let tt = 1.0_f32;
             let (icon, kc) = match t.kind {
                 ToastKind::Success => ("✓", pal().success),
                 ToastKind::Warn => ("!", pal().warn),
@@ -3849,11 +3712,7 @@ impl App {
             });
             // opaque: click vào thân toast không xuyên xuống widget bên dưới;
             // phần trong suốt ngoài card vẫn xuyên như bình thường.
-            let slide = container(opaque(card_el)).padding(Padding {
-                right: (1.0 - enter) * 46.0,
-                ..Padding::ZERO
-            });
-            items.push(slide.into());
+            items.push(opaque(card_el).into());
         }
         container(
             column(items)
@@ -3868,22 +3727,18 @@ impl App {
         .into()
     }
 
-    // Bảng lệnh Ctrl+K: overlay + spring mở (iced_anim), gõ không dấu vẫn tìm được.
+    // Bảng lệnh Ctrl+K: overlay tĩnh (không animation), gõ không dấu vẫn tìm được.
     fn palette_overlay(&self) -> Element<'_, Message> {
-        MotionView::new(&self.palette_progress, self.palette_body())
-            .on_update(Message::PaletteAnim)
-            .disabled(reduce_motion())
-            .into()
+        self.palette_body()
     }
 
     fn palette_body(&self) -> Element<'_, Message> {
-        let t = (*self.palette_progress.value()).clamp(0.0, 1.0);
         let backdrop = mouse_area(
             container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .style(move |_| container::Style {
-                    background: Some(with_alpha(pal().scrim, 0.55 * t).into()),
+                    background: Some(with_alpha(pal().scrim, 0.55).into()),
                     ..Default::default()
                 }),
         )
@@ -3918,7 +3773,7 @@ impl App {
                     .style(kbd_style)
                     .into()
                 };
-                let row_el = anim_button(
+                let row_el = button(
                     row![
                         container(
                             text(cmd.group)
@@ -3946,7 +3801,6 @@ impl App {
                 .padding([8, 10])
                 .width(Length::Fill)
                 .style(move |_theme, status| palette_item_style(is_sel, status))
-                .animation(btn_motion())
                 .into();
                 rows.push(row_el);
             }
@@ -3985,13 +3839,13 @@ impl App {
         )
         .width(Length::Fixed(560.0))
         .padding(14)
-        .style(move |_| palette_card_style(t));
+        .style(move |_| palette_card_style());
 
         let holder = container(opaque(card))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding {
-                top: 74.0 + (1.0 - t) * 20.0,
+                top: 74.0,
                 ..Padding::ZERO
             })
             .align_x(iced::alignment::Horizontal::Center)
@@ -5124,6 +4978,13 @@ fn bundled_python() -> Option<PathBuf> {
             dir = d.parent();
         }
     }
+    let standalone = standalone_source_dir()
+        .join("runtime")
+        .join("python")
+        .join("python.exe");
+    if standalone.is_file() {
+        return Some(standalone);
+    }
     None
 }
 
@@ -5135,12 +4996,18 @@ fn spawn_bridge_proc() -> Result<BridgeProc, String> {
         .or_else(bundled_python)
         .unwrap_or_else(|| PathBuf::from("python"));
     let script = backend_script();
-    let mut child = Command::new(&py)
-        .args(["-B", "-X", "utf8", &script, "--bridge"])
+    let mut cmd = Command::new(&py);
+    cmd.args(["-B", "-X", "utf8", &script, "--bridge"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    if let Ok(exe) = std::env::current_exe() {
+        // Backend dùng để updater thay đúng file exe đang chạy (kể cả exe đơn lẻ
+        // nằm ngoài %LOCALAPPDATA%\Toolbox).
+        cmd.env("TOOLBOX_EXE_PATH", exe);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("Không chạy được Python backend: {e}"))?;
     BACKEND_PID.store(child.id(), Ordering::Relaxed);
@@ -5279,7 +5146,6 @@ fn bridge_worker(cmd_rx: Receiver<String>, line_tx: Sender<String>) {
 static BACKEND_PID: AtomicU32 = AtomicU32::new(0);
 static APP_BUSY: AtomicBool = AtomicBool::new(false);
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
-static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 const MIN_WIN_W: i32 = 980;
@@ -5438,24 +5304,6 @@ fn palette_filter(query: &str) -> Vec<&'static PaletteCmd> {
         }
     }
     out
-}
-
-fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
-}
-
-fn reduce_motion() -> bool {
-    REDUCE_MOTION.load(Ordering::Relaxed)
-}
-
-// Mode animation cho button iced_anim: tôn trọng công tắc Giảm chuyển động toàn cục.
-fn btn_motion() -> Motion {
-    if REDUCE_MOTION.load(Ordering::Relaxed) {
-        Motion::INSTANT
-    } else {
-        Motion::SMOOTH.with_duration(Duration::from_millis(MOTION_FAST_MS))
-    }
 }
 
 fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
@@ -6854,13 +6702,39 @@ fn free_disk_info() -> (String, bool) {
 }
 
 const BACKEND_FILE: &str = "toolbox_backend.py";
+const BACKEND_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/backend_bundle.zip"));
 
-fn backend_script() -> String {
+/// Thư mục backend giải nén khi chạy exe đơn lẻ (không có source-code cạnh exe).
+fn standalone_source_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Toolbox")
+        .join("source-code")
+}
+
+fn has_portable_runtime(script: &std::path::Path) -> bool {
+    script
+        .parent()
+        .map(|d| {
+            d.join("runtime")
+                .join("python")
+                .join("python.exe")
+                .is_file()
+        })
+        .unwrap_or(false)
+}
+
+fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
+    let ok = |cand: &PathBuf| cand.is_file() && (!require_runtime || has_portable_runtime(cand));
     if let Ok(home) = std::env::var("TOOLBOX_HOME") {
         let home = PathBuf::from(&home);
-        for cand in [home.join(BACKEND_FILE), home.join("source-code").join(BACKEND_FILE)] {
-            if cand.exists() {
-                return cand.to_string_lossy().into_owned();
+        for cand in [
+            home.join(BACKEND_FILE),
+            home.join("source-code").join(BACKEND_FILE),
+        ] {
+            if ok(&cand) {
+                return Some(cand);
             }
         }
     }
@@ -6871,12 +6745,72 @@ fn backend_script() -> String {
                 d.join(BACKEND_FILE),
                 d.join("source-code").join(BACKEND_FILE),
             ] {
-                if cand.exists() {
-                    return cand.to_string_lossy().into_owned();
+                if ok(&cand) {
+                    return Some(cand);
                 }
             }
             dir = d.parent();
         }
+    }
+    None
+}
+
+fn standalone_ready(dir: &std::path::Path) -> bool {
+    let ver = std::fs::read_to_string(dir.join("bundle_version.txt")).unwrap_or_default();
+    ver.trim() == APP_VERSION
+        && dir.join(BACKEND_FILE).is_file()
+        && dir.join("runtime").join("python").join("python.exe").is_file()
+}
+
+/// Exe đơn lẻ: lần đầu (hoặc sau auto-update) giải nén backend + runtime Python
+/// đã nhúng vào %LOCALAPPDATA%\Toolbox\source-code bằng tar.exe của Windows.
+fn ensure_standalone_backend() {
+    if find_relative_backend(true).is_some() {
+        return;
+    }
+    let dir = standalone_source_dir();
+    if standalone_ready(&dir) {
+        return;
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let zip_path = dir.join("backend_bundle.zip");
+    if std::fs::write(&zip_path, BACKEND_BUNDLE).is_err() {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(dir.join("runtime"));
+    let _ = std::fs::remove_file(dir.join(BACKEND_FILE));
+    let _ = std::fs::remove_file(dir.join("bundle_version.txt"));
+    let sys_tar = std::env::var_os("SystemRoot")
+        .map(|r| PathBuf::from(r).join("System32").join("tar.exe"))
+        .filter(|p| p.is_file());
+    let tar = sys_tar
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tar".to_string());
+    let _ = Command::new(&tar)
+        .arg("-xf")
+        .arg(&zip_path)
+        .arg("-C")
+        .arg(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status();
+    let _ = std::fs::remove_file(&zip_path);
+}
+
+fn backend_script() -> String {
+    if let Some(p) = find_relative_backend(true) {
+        return p.to_string_lossy().into_owned();
+    }
+    let standalone = standalone_source_dir().join(BACKEND_FILE);
+    if standalone.is_file() {
+        return standalone.to_string_lossy().into_owned();
+    }
+    if let Some(p) = find_relative_backend(false) {
+        return p.to_string_lossy().into_owned();
     }
     BACKEND_FILE.to_string()
 }
@@ -6995,25 +6929,23 @@ fn shortcut_row(keys: &'static str, desc: &'static str) -> Element<'static, Mess
 }
 
 fn btn_primary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    anim_button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
         .on_press(on_press)
         .padding([10, 16])
         .style(primary_button_style)
-        .animation(btn_motion())
         .into()
 }
 
 fn btn_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    anim_button(text(title.into()).size(13).color(pal().text))
+    button(text(title.into()).size(13).color(pal().text))
         .on_press(on_press)
         .padding([10, 14])
         .style(secondary_button_style)
-        .animation(btn_motion())
         .into()
 }
 
 fn btn_small_secondary<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    anim_button(
+    button(
         text(title.into())
             .size(11)
             .color(pal().primary)
@@ -7022,12 +6954,11 @@ fn btn_small_secondary<'a>(title: impl Into<String>, on_press: Message) -> Eleme
     .on_press(on_press)
     .padding([5, 9])
     .style(secondary_button_style)
-    .animation(btn_motion())
     .into()
 }
 
 fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    anim_button(
+    button(
         text(title.to_string())
             .size(11)
             .color(pal().danger)
@@ -7036,12 +6967,11 @@ fn btn_small_danger<'a>(title: &'a str, on_press: Message) -> Element<'a, Messag
     .on_press(on_press)
     .padding([5, 9])
     .style(secondary_button_style)
-    .animation(btn_motion())
     .into()
 }
 
 fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    anim_button(
+    button(
         text(title.to_string())
             .size(11)
             .color(pal().primary)
@@ -7051,21 +6981,19 @@ fn btn_tiny<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     // Vùng bấm ≥24×24px (WCAG 2.5.8): 11px text + padding dọc 6px mỗi bên.
     .padding([6, 8])
     .style(secondary_button_style)
-    .animation(btn_motion())
     .into()
 }
 
 fn btn_danger<'a>(title: impl Into<String>, on_press: Message) -> Element<'a, Message> {
-    anim_button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
+    button(text(title.into()).size(13).color(Color::WHITE).font(bold()))
         .on_press(on_press)
         .padding([10, 14])
         .style(danger_button_style)
-        .animation(btn_motion())
         .into()
 }
 
 fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
-    anim_button(
+    button(
         text(title.to_string())
             .size(11)
             .color(Color::WHITE)
@@ -7074,7 +7002,6 @@ fn btn_admin<'a>(title: &'a str, on_press: Message) -> Element<'a, Message> {
     .on_press(on_press)
     .padding([6, 11])
     .style(admin_button_style)
-    .animation(btn_motion())
     .into()
 }
 
@@ -7164,18 +7091,17 @@ fn nav_button(
         .align_y(iced::Center)
         .into()
     };
-    anim_button(content)
+    button(content)
         .on_press(Message::Tab(idx))
         .padding(if collapsed { [8, 4] } else { [9, 10] })
         .width(Length::Fill)
         .style(move |_theme, status| nav_style(on, status))
-        .animation(btn_motion())
         .into()
 }
 
 fn mode_pill(title: &str, idx: usize, active: usize) -> Element<'static, Message> {
     let on = idx == active;
-    anim_button(
+    button(
         text(title.to_string())
             .size(12)
             .color(if on { pal().text } else { pal().muted })
@@ -7184,13 +7110,12 @@ fn mode_pill(title: &str, idx: usize, active: usize) -> Element<'static, Message
     .on_press(Message::Mode(idx))
     .padding([7, 16])
     .style(move |_theme, status| segment_style(on, status))
-    .animation(btn_motion())
     .into()
 }
 
 fn format_pill(label: &str, idx: usize, active: usize, video: bool) -> Element<'static, Message> {
     let on = idx == active;
-    anim_button(
+    button(
         text(label.to_string())
             .size(12)
             .color(if on { Color::WHITE } else { pal().muted })
@@ -7203,7 +7128,6 @@ fn format_pill(label: &str, idx: usize, active: usize, video: bool) -> Element<'
     })
     .padding([8, 13])
     .style(move |_theme, status| chip_button_style(on, status))
-    .animation(btn_motion())
     .into()
 }
 
@@ -7540,17 +7464,16 @@ fn chip_button_style(on: bool, status: button::Status) -> button::Style {
     }
 }
 
-fn palette_card_style(t: f32) -> container::Style {
-    let t = t.clamp(0.0, 1.0);
+fn palette_card_style() -> container::Style {
     container::Style {
-        background: Some(mix(pal().bg_bottom, pal().card, t).into()),
+        background: Some(pal().card.into()),
         border: Border {
-            color: with_alpha(pal().border_strong, 0.35 + 0.65 * t),
+            color: pal().border_strong,
             width: 1.0,
             radius: 16.0.into(),
         },
         shadow: Shadow {
-            color: with_alpha(Color::BLACK, 0.34 * t),
+            color: with_alpha(Color::BLACK, 0.34),
             offset: Vector::new(0.0, 14.0),
             blur_radius: 36.0,
         },
@@ -7671,6 +7594,7 @@ fn main() -> iced::Result {
     if !acquire_single_instance() {
         return Ok(());
     }
+    ensure_standalone_backend();
     crate::tray::start();
     let (w, h, pos) = load_window_geometry();
     iced::application(App::boot, App::update, App::view)
@@ -7917,15 +7841,7 @@ mod tests {
     }
 
     #[test]
-    fn motion_tokens_and_easing_are_sane() {
-        assert!(MOTION_FAST_MS < MOTION_BASE_MS);
-        assert!(MOTION_BASE_MS < MOTION_SLOW_MS);
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
-        assert!((ease_out_cubic(0.5) - 0.875).abs() < 1e-6);
-        assert_eq!(ease_out_cubic(-1.0), 0.0);
-        assert_eq!(ease_out_cubic(2.0), 1.0);
-        assert_eq!(Motion::INSTANT.duration(), Duration::ZERO);
+    fn sidebar_widths_are_sane() {
         assert!(SIDEBAR_W_COLLAPSED < SIDEBAR_W);
     }
 
