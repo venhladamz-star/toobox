@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.8"
+APP_VERSION = "3.2.9"
 
 
 class DummyStream(io.StringIO):
@@ -1385,13 +1385,13 @@ Get-AppxPackage Microsoft.WidgetsPlatformRuntime -AllUsers | Remove-AppxPackage 
 Get-AppxPackage MicrosoftWindows.Client.WebExperience -AllUsers | Remove-AppxPackage -AllUsers
 Get-Process -Name explorer | ForEach-Object { Stop-Process -Id $_.Id -Force }
 Start-Sleep -Milliseconds 400
-Start-Process explorer.exe
+Start-Process "$env:SystemRoot\System32\explorer.exe"
 Write-Output "Removed widgets"
 exit 0
 """
 
 _PS_HIBER_ON = r"""
-& powercfg.exe /hibernate on
+& "$env:SystemRoot\System32\powercfg.exe" /hibernate on
 exit $LASTEXITCODE
 """
 
@@ -1425,7 +1425,7 @@ if (-not (Test-Path -LiteralPath $work)) {
 }
 Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 400
-Start-Process explorer.exe
+Start-Process "$env:SystemRoot\System32\explorer.exe"
 Write-Output 'Classic context menu enabled'
 """
 
@@ -1442,7 +1442,7 @@ if (Test-Path -LiteralPath $work) {
 if ($owned) { Remove-Item -LiteralPath $work -Recurse -Force }
 Get-Process -Name explorer | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 400
-Start-Process explorer.exe
+Start-Process "$env:SystemRoot\System32\explorer.exe"
 Write-Output 'Classic context menu restored'
 """
 
@@ -1486,10 +1486,10 @@ exit 0
 _PS_NTP = r"""
 $ErrorActionPreference = 'Stop'
 Start-Service w32time -ErrorAction SilentlyContinue
-& w32tm.exe /config /update /manualpeerlist:"pool.ntp.org,0x8" /syncfromflags:MANUAL
+& "$env:SystemRoot\System32\w32tm.exe" /config /update /manualpeerlist:"pool.ntp.org,0x8" /syncfromflags:MANUAL
 if ($LASTEXITCODE -ne 0) { throw "w32tm config failed ($LASTEXITCODE)" }
 Restart-Service w32time
-& w32tm.exe /resync
+& "$env:SystemRoot\System32\w32tm.exe" /resync
 if ($LASTEXITCODE -ne 0) { Write-Output 'NTP configured (resync skipped)'; exit 0 }
 Write-Output 'NTP configured and resynced'
 """
@@ -1859,7 +1859,7 @@ def _explorer_restart(runner=None):
     script = (
         "Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { "
         "Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; "
-        "Start-Sleep -Milliseconds 500; Start-Process explorer.exe"
+        'Start-Sleep -Milliseconds 500; Start-Process "$env:SystemRoot\\System32\\explorer.exe"' 
     )
     return runner(
         [_PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -4622,6 +4622,7 @@ _SYS_TOOLS = {
     "taskkill", "taskkill.exe", "w32tm", "w32tm.exe", "schtasks", "schtasks.exe",
     "sc", "sc.exe", "netsh", "netsh.exe", "fsutil", "fsutil.exe",
     "bcdedit", "bcdedit.exe", "robocopy", "robocopy.exe", "takeown", "takeown.exe",
+    "powercfg", "powercfg.exe", "msiexec", "msiexec.exe",
     "icacls", "icacls.exe", "chkdsk", "chkdsk.exe", "sfc", "sfc.exe",
 }
 
@@ -5021,8 +5022,11 @@ def _bridge_app_download(a, emit):
                 # khi đưa vào thư mục chính thức và mở (không extract thẳng file lạ).
                 tmpdir = ""
                 try:
+                    _assert_no_reparse(dest)
                     xdir = os.path.join(dest, app["key"])
+                    _assert_no_reparse(xdir)
                     tmpdir = tempfile.mkdtemp(prefix=app["key"] + "_", dir=dest)
+                    _assert_no_reparse(tmpdir)
                     with zipfile.ZipFile(path) as zf:
                         infos = zf.infolist()
                         if len(infos) > 200:
@@ -5044,8 +5048,10 @@ def _bridge_app_download(a, emit):
                             dest_i = os.path.join(tmpdir, *rel.split("/"))
                             if info.is_dir():
                                 os.makedirs(dest_i, exist_ok=True)
+                                _assert_no_reparse(dest_i)
                             else:
                                 os.makedirs(os.path.dirname(dest_i), exist_ok=True)
+                                _assert_no_reparse(dest_i)
                                 with open(dest_i, "wb") as out_f:
                                     out_f.write(zf.read(info))
                     rel_run = app["run"].replace("/", os.sep)
@@ -5066,6 +5072,7 @@ def _bridge_app_download(a, emit):
                     # Đổi tên bản cũ sang tên tạm rồi mới thay bản mới; nếu replace
                     # lỗi thì khôi phục bản cũ (không xoá dở dang bản portable cũ).
                     old_dir = ""
+                    _assert_no_reparse(xdir)
                     if os.path.isdir(xdir):
                         old_dir = xdir + ".old-" + os.urandom(3).hex()
                         os.replace(xdir, old_dir)
@@ -5121,7 +5128,7 @@ def _bridge_app_download(a, emit):
                         res["ok"].remove(app["key"])
                     continue
                 cmd = (
-                    ["msiexec", "/i", path] if path.lower().endswith(".msi") else [path]
+                    [_system32_exe("msiexec.exe"), "/i", path] if path.lower().endswith(".msi") else [path]
                 )
                 # Không cho installer thừa hưởng pipe stdout/stderr của bridge:
                 # nếu installer treo, bridge vẫn không bị giữ pipe và dễ dọn hơn.
@@ -5867,7 +5874,7 @@ def _update_kill_ps(target):
     )
 
 
-PS_SYSTEM = r'"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"'
+PS_SYSTEM = r'"%SystemRoot%\\System32\\WindowsPowerShell\v1.0\powershell.exe"'
 
 
 def stage_update(manifest, pid=None, upd_dir=None):
@@ -5906,9 +5913,9 @@ def stage_update(manifest, pid=None, upd_dir=None):
             ":wait\r\n"
             "set /a WB_WAIT+=1\r\n"
             "if %WB_WAIT% GTR 60 goto wait_done\r\n"
-            f'tasklist /FI "PID eq {pid_num}" 2>nul | find "{pid_num}" >nul\r\n'
+            f'"%SystemRoot%\\System32\\tasklist.exe" /FI "PID eq {pid_num}" 2>nul | "%SystemRoot%\\System32\\find.exe" "{pid_num}" >nul\r\n'
             "if not errorlevel 1 (\r\n"
-            "  ping -n 2 127.0.0.1 >nul\r\n"
+            '  "%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul\r\n'
             "  goto wait\r\n"
             ")\r\n"
             ":wait_done\r\n"
@@ -5933,7 +5940,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 os.path.join(upd_dir, "package.zip"),
             ),
         ]
-        lines = ["@echo off", "chcp 65001 >nul", "setlocal", "ping -n 2 127.0.0.1 >nul"]
+        lines = ["@echo off", "chcp 65001 >nul", "setlocal", '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul']
         if wait_block:
             lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
         lines += [
@@ -5972,7 +5979,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 'if not exist "%s" goto no_bak_src' % src_dst,
                 "set SRC_HAD_OLD=1",
                 'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
-                'robocopy "%s" "%s" /E /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
+                '"%%SystemRoot%%\\System32\\robocopy.exe" "%s" "%s" /E /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
                 % (src_dst, src_bak, xd, xf),
                 "if errorlevel 8 goto rollback",
                 "set SRC_BACKUP_OK=1",
@@ -5986,7 +5993,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         if have_src:
             lines += [
                 "set SRC_APPLIED=1",
-                'robocopy "%s" "%s" /E /IS /IT /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
+                '"%%SystemRoot%%\\System32\\robocopy.exe" "%s" "%s" /E /IS /IT /XD %s /XF %s /NFL /NDL /NJH /NJS /NP >nul'
                 % (pkg_src, src_dst, xd, xf),
                 "if errorlevel 8 goto rollback",
             ]
@@ -5999,7 +6006,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
             "if not errorlevel 1 goto verify_ok",
             "set /a START_TRY+=1",
             "if %START_TRY% GEQ 30 goto rollback",
-            "ping -n 2 127.0.0.1 >nul",
+            '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
             "goto verify_start",
             ":verify_ok",
             'del /Q "%s.bak" 2>nul' % target,
@@ -6012,7 +6019,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         # Tự xoá script kiểu `(goto)` để cmd không báo "batch file cannot be found"
         # (del "%~f0" rồi còn dòng sau làm cmd trả mã 1).
         lines += [
-            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul',
             ":rollback",
         ]
         lines += [
@@ -6020,12 +6027,12 @@ def stage_update(manifest, pid=None, upd_dir=None):
             # nếu không copy sẽ fail do file bị khoá.
             '%s -NoProfile -Command "%s" >nul 2>&1'
             % (PS_SYSTEM, _update_kill_ps(target)),
-            "ping -n 2 127.0.0.1 >nul",
+            '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
             'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
             % (target, target, target),
             'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
             'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
-            'if "%%BAK_OK%%"=="0" if exist "%s" goto rollback_fail' % target,
+            'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail' % target,
             'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         ]
         if have_src:
@@ -6039,7 +6046,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 % (src_dst, src_dst),
                 "goto rb_clean_bak",
                 ":rb_restore_src",
-                'robocopy "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
+                '"%%SystemRoot%%\\System32\\robocopy.exe" "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
                 % (src_bak, src_dst),
                 "if errorlevel 8 goto rollback_fail",
                 ":rb_clean_bak",
@@ -6049,10 +6056,11 @@ def stage_update(manifest, pid=None, upd_dir=None):
         lines += [
             'if not exist "%s" goto rollback_fail' % target,
             'start "" "%s"' % target,
-            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul',
             ":rollback_fail",
-            '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
         ]
+        lines += cleanup_lines
+        lines += ['(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul']
         body = "\r\n".join(lines) + "\r\n"
         # UTF-8 + chcp 65001 để đường dẫn có dấu tiếng Việt không bị thay '?'.
         with open(script, "w", encoding="utf-8", newline="") as f:
@@ -6094,7 +6102,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
         except OSError:
             pass
         raise
-    lines = ["@echo off", "chcp 65001 >nul", "setlocal", "ping -n 2 127.0.0.1 >nul"]
+    lines = ["@echo off", "chcp 65001 >nul", "setlocal", '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul']
     if wait_block:
         lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
     lines += [
@@ -6117,27 +6125,28 @@ def stage_update(manifest, pid=None, upd_dir=None):
         "if not errorlevel 1 goto verify_ok",
         "set /a START_TRY+=1",
         "if %START_TRY% GEQ 30 goto rollback",
-        "ping -n 2 127.0.0.1 >nul",
+        '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
         "goto verify_start",
         ":verify_ok",
         'del /Q "%s" 2>nul' % tmp_exe,
         'del /Q "%s.bak" 2>nul' % target,
-        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul',
         ":rollback",
         '%s -NoProfile -Command "%s" >nul 2>&1' % (PS_SYSTEM, _update_kill_ps(target)),
-        "ping -n 2 127.0.0.1 >nul",
+        '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
         'if "%%BAK_OK%%"=="1" if exist "%s.bak" copy /Y "%s.bak" "%s" >nul'
         % (target, target, target),
         'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
         'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
-        'if "%%BAK_OK%%"=="0" if exist "%s" goto rollback_fail' % target,
+        'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail' % target,
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'if not exist "%s" goto rollback_fail' % target,
         'start "" "%s"' % target,
-        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul',
         ":rollback_fail",
-        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir "%~dp0" 2>nul',
+        'del /Q "%s" 2>nul' % tmp_exe,
+        '(goto) 2>nul & del "%~f0" >nul 2>&1 & rmdir /S /Q "%~dp0" 2>nul',
     ]
     body = "\r\n".join(lines) + "\r\n"
     with open(script, "w", encoding="utf-8", newline="") as f:

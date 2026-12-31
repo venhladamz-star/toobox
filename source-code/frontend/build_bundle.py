@@ -74,6 +74,9 @@ def main():
                 "src_python=%s\n"
                 % sha256_bytes(dict(files)["runtime/python/python.exe"])
             )
+        mpath = os.path.join(os.path.dirname(meta_path), "backend_bundle.manifest")
+        with open(mpath, "wb") as mf:
+            mf.write(manifest)
 
 
 if __name__ == "__main__":

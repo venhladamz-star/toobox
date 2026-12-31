@@ -542,7 +542,9 @@ def test_app_install(mod):
             "installer exe chạy trực tiếp, msi qua msiexec",
             len(popened) == 2
             and popened[0] == [str(dest / "TestApp.exe")]
-            and popened[1] == ["msiexec", "/i", str(dest / "TestApp.msi")],
+            and len(popened[1]) == 3
+            and os.path.basename(popened[1][0]).lower() == "msiexec.exe"
+            and popened[1][1:] == ["/i", str(dest / "TestApp.msi")],
             str(popened),
         )
         ok(

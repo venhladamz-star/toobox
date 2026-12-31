@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.8";
+const APP_VERSION: &str = "3.2.9";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -1527,6 +1527,8 @@ impl App {
             self.push_log("❌ Bridge Python chưa sẵn sàng.");
             return false;
         };
+        self.confirm_action = None;
+        self.confirm_seq = None;
         self.req_seq = self.req_seq.wrapping_add(1);
         self.active_id = self.req_seq;
         let req = json!({"id": self.active_id, "cmd": cmd, "args": args}).to_string();
@@ -1970,6 +1972,14 @@ impl App {
                     if !msg.is_empty() {
                         let ok = rp["ok"].as_bool().unwrap_or(false);
                         self.push_log(format!("{} {msg}", if ok { "✓" } else { "⚠" }));
+                    }
+                }
+                if let Some(rp) = data.get("restore_point") {
+                    if rp["ok"].as_bool().unwrap_or(false)
+                        && pending == Some("run_tweaks")
+                    {
+                        self.restore_loaded = false;
+                        self.restore_error.clear();
                     }
                 }
                 if let Some(err) = data["error"].as_str() {
@@ -2844,6 +2854,7 @@ impl App {
                 if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
+                    self.confirm_seq = None;
                     self.confirm_action = Some(match kind {
                         "win" => "activate_win",
                         "office" => "activate_office",
@@ -2873,6 +2884,7 @@ impl App {
                 if self.busy {
                     self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
                 } else {
+                    self.confirm_seq = None;
                     self.confirm_action = Some("apply_tweaks");
                 }
             }
@@ -6829,6 +6841,7 @@ fn free_disk_info() -> (String, bool) {
 
 const BACKEND_FILE: &str = "toolbox_backend.py";
 const BACKEND_BUNDLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/backend_bundle.zip"));
+const BACKEND_MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/backend_bundle.manifest"));
 
 /// Thư mục backend giải nén khi chạy exe đơn lẻ (không có source-code cạnh exe).
 fn standalone_source_dir() -> PathBuf {
@@ -6839,25 +6852,95 @@ fn standalone_source_dir() -> PathBuf {
         .join("source-code")
 }
 
+fn verify_runtime_tree(dir: &std::path::Path, manifest: &str) -> bool {
+    let mut expected: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut count = 0usize;
+    for line in manifest.lines() {
+        let mut it = line.split_whitespace();
+        let Some(hex) = it.next() else { continue };
+        let Some(rel) = it.next() else { continue };
+        if !rel.starts_with("runtime/") {
+            continue;
+        }
+        expected.insert(rel.to_string());
+        let mut cur = dir.to_path_buf();
+        for comp in rel.split('/') {
+            cur = cur.join(comp);
+            if !path_not_reparse(&cur) {
+                return false;
+            }
+        }
+        let Ok(bytes) = std::fs::read(&cur) else {
+            return false;
+        };
+        if sha256_hex(&bytes) != hex.to_ascii_lowercase() {
+            return false;
+        }
+        count += 1;
+    }
+    if count == 0 || !expected.contains("runtime/python/python.exe") {
+        return false;
+    }
+    fn walk(
+        dir: &std::path::Path,
+        cur: &std::path::Path,
+        expected: &std::collections::HashSet<String>,
+    ) -> bool {
+        let Ok(rd) = std::fs::read_dir(cur) else {
+            return false;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !path_not_reparse(&p) {
+                return false;
+            }
+            if p.is_dir() {
+                if !walk(dir, &p, expected) {
+                    return false;
+                }
+            } else {
+                let rel = p
+                    .strip_prefix(dir)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if !expected.contains(&rel) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+    walk(dir, &dir.join("runtime"), &expected)
+}
+
 fn has_portable_runtime(script: &std::path::Path) -> bool {
     let Some(dir) = script.parent() else {
         return false;
     };
     let py = dir.join("runtime").join("python").join("python.exe");
-    if !py.is_file() || !path_not_reparse(&py) || !path_not_reparse(&dir.join("runtime")) {
+    for p in [
+        dir.to_path_buf(),
+        dir.join("runtime"),
+        dir.join("runtime").join("python"),
+        script.to_path_buf(),
+        py.clone(),
+    ] {
+        if !path_not_reparse(&p) {
+            return false;
+        }
+    }
+    if !py.is_file() {
         return false;
     }
-    // Portable cũng phải khớp hash backend/python đã build (và script không phải reparse).
-    if !path_not_reparse(script) {
-        return false;
-    }
+    // Portable khớp hash backend/python đã build + toàn bộ runtime theo manifest nhúng,
+    // đồng thời reject file thừa trong runtime/.
     let backend_ok = std::fs::read(script)
         .map(|b| sha256_hex(&b) == env!("TOOLBOX_SOURCE_BACKEND_SHA256"))
         .unwrap_or(false);
     let py_ok = std::fs::read(&py)
         .map(|b| sha256_hex(&b) == env!("TOOLBOX_SOURCE_PYTHON_SHA256"))
         .unwrap_or(false);
-    backend_ok && py_ok
+    backend_ok && py_ok && verify_runtime_tree(dir, BACKEND_MANIFEST)
 }
 
 fn find_relative_backend(require_runtime: bool) -> Option<PathBuf> {
