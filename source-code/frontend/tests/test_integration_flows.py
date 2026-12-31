@@ -795,6 +795,8 @@ def test_vnu_selectors(mod):
 
 def test_update(mod):
     print("\n[8] App self-update: manifest + SHA-256 + staging script")
+    prev_ov = os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE")
+    os.environ["TOOLBOX_ALLOW_UPDATE_OVERRIDE"] = "1"
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         www = root / "www"
@@ -975,7 +977,8 @@ def test_update(mod):
                 "script exe-only có backup .bak + rollback khi bản mới không chạy",
                 "Toolbox.exe.bak" in script_text
                 and "copy /Y" in script_text
-                and 'tasklist /FI "IMAGENAME eq Toolbox.exe"' in script_text,
+                and "Get-Process -Name" in script_text
+                and "$_.Path -eq" in script_text,
             )
             # ── Gói cập nhật nhiều file (Toolbox-update.zip) ──
             exe_bytes = b"MZ-pkg-exe"
@@ -1264,6 +1267,10 @@ def test_update(mod):
             for upd in Path(tempfile.gettempdir()).glob("ToolboxUpdate*"):
                 if upd.is_dir():
                     shutil.rmtree(upd, ignore_errors=True)
+            if prev_ov is None:
+                os.environ.pop("TOOLBOX_ALLOW_UPDATE_OVERRIDE", None)
+            else:
+                os.environ["TOOLBOX_ALLOW_UPDATE_OVERRIDE"] = prev_ov
             srv.shutdown()
             srv.server_close()
 

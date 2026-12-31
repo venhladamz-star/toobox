@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.1";
+const APP_VERSION: &str = "3.2.2";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -1501,6 +1501,19 @@ impl App {
         }
     }
 
+    fn start_activate(&mut self, kind: &'static str) {
+        let label = match kind {
+            "win" => "Windows (HWID)",
+            "office" => "Office (Ohook)",
+            _ => "Windows + Office",
+        };
+        if self.start_backend("activate", json!({"kind": kind})) {
+            self.progress = 0.0;
+            self.detail = format!("Đang kích hoạt {label}…");
+            self.push_log(format!("▶ Kích hoạt {label} qua MAS…"));
+        }
+    }
+
     fn start_backend(&mut self, cmd: &'static str, args: Value) -> bool {
         if self.busy {
             self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
@@ -2799,15 +2812,14 @@ impl App {
                 }
             }
             Message::Activate(kind) => {
-                let label = match kind {
-                    "win" => "Windows (HWID)",
-                    "office" => "Office (Ohook)",
-                    _ => "Windows + Office",
-                };
-                if self.start_backend("activate", json!({"kind": kind})) {
-                    self.progress = 0.0;
-                    self.detail = format!("Đang kích hoạt {label}…");
-                    self.push_log(format!("▶ Kích hoạt {label} qua MAS…"));
+                if self.busy {
+                    self.push_log("⏳ Đang có tác vụ chạy — đợi xong đã.");
+                } else {
+                    self.confirm_action = Some(match kind {
+                        "win" => "activate_win",
+                        "office" => "activate_office",
+                        _ => "activate_both",
+                    });
                 }
             }
             Message::OfficeDownload(kind) => {
@@ -2950,6 +2962,9 @@ impl App {
                                 );
                             }
                         }
+                        "activate_win" => self.start_activate("win"),
+                        "activate_office" => self.start_activate("office"),
+                        "activate_both" => self.start_activate("both"),
                         "wu_clean" => {
                             if self.start_backend("wu_clean", json!({})) {
                                 self.progress = 0.0;
@@ -7076,6 +7091,9 @@ fn confirm_banner(kind: &'static str, seq: Option<u32>) -> Element<'static, Mess
         "delete_restore_point" => format!(
             "Xoá điểm khôi phục {tag}? Không thể hoàn tác (chỉ xoá điểm khôi phục này, không đụng dữ liệu cá nhân)."
         ),
+        "activate_win" | "activate_office" | "activate_both" => {
+            "Tải và chạy script Microsoft Activation Scripts (MAS) từ https://get.activated.win bằng PowerShell? Cần mạng; script chạy với quyền của Toolbox và có thể cần Admin.".to_string()
+        }
         _ => "Dọn cache Windows Update? Dịch vụ WU sẽ dừng, xoá/đổi tên cache rồi chạy lại.".to_string(),
     };
     container(

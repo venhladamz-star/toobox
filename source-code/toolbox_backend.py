@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.1"
+APP_VERSION = "3.2.2"
 
 
 class DummyStream(io.StringIO):
@@ -5242,17 +5242,28 @@ def _normalize_update_url(url):
     return _validate_remote_url(url, "URL cập nhật")
 
 
+def _update_override_allowed():
+    """Chỉ test/dev được ghi đè URL/signer; bản release luôn dùng hằng ghim."""
+    return os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE") == "1"
+
+
 def _update_manifest_url(a=None):
-    url = str(os.environ.get("TOOLBOX_UPDATE_URL", "") or "").strip()
-    if not url and a:
-        url = str(a.get("url") or "").strip()
-    if not url:
-        cfg = os.path.join(os.path.dirname(os.path.abspath(__file__)), "update_url.txt")
-        try:
-            with open(cfg, "r", encoding="utf-8-sig") as f:
-                url = f.read().strip()
-        except Exception:
-            url = ""
+    url = ""
+    # Release: không đọc env/tham số/update_url.txt trong vùng người dùng ghi được
+    # (tránh kẻ khác trỏ manifest cập nhật sang nguồn giả). Chỉ test/dev mới override.
+    if _update_override_allowed():
+        url = str(os.environ.get("TOOLBOX_UPDATE_URL", "") or "").strip()
+        if not url and a:
+            url = str(a.get("url") or "").strip()
+        if not url:
+            cfg = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "update_url.txt"
+            )
+            try:
+                with open(cfg, "r", encoding="utf-8-sig") as f:
+                    url = f.read().strip()
+            except Exception:
+                url = ""
     if not url:
         url = DEFAULT_UPDATE_URL
     return _normalize_update_url(url)
@@ -5262,17 +5273,19 @@ DEFAULT_UPDATE_SIGNER = "42B64D779D31232B98CC942FC2A11927FF5833AB"
 
 
 def _update_signer():
-    """Thumbprint chứng thư được phép ký bản cập nhật (env/file, mặc định cert local)."""
-    thumb = str(os.environ.get("TOOLBOX_UPDATE_SIGNER", "") or "").strip()
-    if not thumb:
-        cfg = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "update_signer.txt"
-        )
-        try:
-            with open(cfg, "r", encoding="utf-8-sig") as f:
-                thumb = f.read().strip()
-        except Exception:
-            thumb = ""
+    """Thumbprint chứng thư được phép ký bản cập nhật (release: hằng ghim)."""
+    thumb = ""
+    if _update_override_allowed():
+        thumb = str(os.environ.get("TOOLBOX_UPDATE_SIGNER", "") or "").strip()
+        if not thumb:
+            cfg = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)), "update_signer.txt"
+            )
+            try:
+                with open(cfg, "r", encoding="utf-8-sig") as f:
+                    thumb = f.read().strip()
+            except Exception:
+                thumb = ""
     return (thumb or DEFAULT_UPDATE_SIGNER).upper()
 
 
@@ -5707,11 +5720,14 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 % (pkg_src, src_dst),
                 "if errorlevel 8 goto rollback",
             ]
-        lines += [
+        proc_name = os.path.splitext(os.path.basename(target))[0].replace("'", "''")
+        target_ps = target.replace("'", "''")
+        verify_lines = [
             'start "" "%s"' % target,
             "set /a START_TRY=0",
             ":verify_start",
-            'tasklist /FI "IMAGENAME eq Toolbox.exe" 2>nul | find /I "Toolbox.exe" >nul',
+            "powershell -NoProfile -Command \"if (Get-Process -Name '%s' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%s' }) { exit 0 } else { exit 1 }\" >nul 2>&1"
+            % (proc_name, target_ps),
             "if not errorlevel 1 goto verify_ok",
             "set /a START_TRY+=1",
             "if %START_TRY% GEQ 30 goto rollback",
@@ -5719,6 +5735,7 @@ def stage_update(manifest, pid=None, upd_dir=None):
             "goto verify_start",
             ":verify_ok",
         ]
+        lines += verify_lines
         lines += cleanup_lines
         if have_src:
             # Cập nhật thành công → không giữ bản sao source-code.bak đầy đủ trong thư mục cài.
@@ -5815,7 +5832,11 @@ def stage_update(manifest, pid=None, upd_dir=None):
         'start "" "%s"' % target,
         "set /a START_TRY=0",
         ":verify_start",
-        'tasklist /FI "IMAGENAME eq Toolbox.exe" 2>nul | find /I "Toolbox.exe" >nul',
+        "powershell -NoProfile -Command \"if (Get-Process -Name '%s' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%s' }) { exit 0 } else { exit 1 }\" >nul 2>&1"
+        % (
+            os.path.splitext(os.path.basename(target))[0].replace("'", "''"),
+            target.replace("'", "''"),
+        ),
         "if not errorlevel 1 goto verify_ok",
         "set /a START_TRY+=1",
         "if %START_TRY% GEQ 30 goto rollback",

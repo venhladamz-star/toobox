@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.2.1", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.2.2", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -689,6 +689,37 @@ def main():
             )[0]
             == "bad_credentials",
         )
+        prev_ov = os.environ.get("TOOLBOX_ALLOW_UPDATE_OVERRIDE")
+        prev_u = os.environ.get("TOOLBOX_UPDATE_URL")
+        prev_s = os.environ.get("TOOLBOX_UPDATE_SIGNER")
+        try:
+            os.environ.pop("TOOLBOX_ALLOW_UPDATE_OVERRIDE", None)
+            os.environ["TOOLBOX_UPDATE_URL"] = "https://evil.example/update.json"
+            os.environ["TOOLBOX_UPDATE_SIGNER"] = "DEADBEEF"
+            ok(
+                "override URL/signer bị bỏ qua ở bản release",
+                mod._update_manifest_url() == mod.DEFAULT_UPDATE_URL
+                and mod._update_signer() == mod.DEFAULT_UPDATE_SIGNER.upper(),
+            )
+            os.environ["TOOLBOX_ALLOW_UPDATE_OVERRIDE"] = "1"
+            ok(
+                "override URL/signer chỉ hoạt động khi bật cờ test",
+                mod._update_manifest_url() == "https://evil.example/update.json"
+                and mod._update_signer() == "DEADBEEF",
+            )
+        finally:
+            if prev_ov is None:
+                os.environ.pop("TOOLBOX_ALLOW_UPDATE_OVERRIDE", None)
+            else:
+                os.environ["TOOLBOX_ALLOW_UPDATE_OVERRIDE"] = prev_ov
+            if prev_u is None:
+                os.environ.pop("TOOLBOX_UPDATE_URL", None)
+            else:
+                os.environ["TOOLBOX_UPDATE_URL"] = prev_u
+            if prev_s is None:
+                os.environ.pop("TOOLBOX_UPDATE_SIGNER", None)
+            else:
+                os.environ["TOOLBOX_UPDATE_SIGNER"] = prev_s
         app_url_bad = False
         try:
             mod._validate_app_download_url(
@@ -1204,7 +1235,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.2.1"
+            and v["data"]["version"] == "3.2.2"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1317,7 +1348,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.1" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.2.2" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(
