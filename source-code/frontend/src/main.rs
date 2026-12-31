@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.10";
+const APP_VERSION: &str = "3.2.11";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -233,7 +233,7 @@ const APP_GROUPS: [(&str, &str); 4] = [
 const SIDEBAR_W: f32 = 232.0;
 const SIDEBAR_W_COLLAPSED: f32 = 76.0;
 const TOAST_LIFE_MS: u64 = 5200;
-const PALETTE_ROWS: usize = 8;
+const PALETTE_ROWS: usize = 9;
 const MAX_DOWNLOAD_RETRIES: u8 = 2;
 // 5 ghi chú + 4 thuật ngữ trong card Ghi chú & thuật ngữ (tab Tải Nhạc/Video).
 const DL_NOTES_COUNT: usize = 9;
@@ -2450,9 +2450,9 @@ impl App {
                             "Cập nhật",
                             "Script cập nhật không còn tồn tại — thử lại.",
                         );
-                    } else if shell_execute_path("open", Path::new(&script)) {
-                        // ShellExecute xử lý đúng đường dẫn có &/^/( ) thay vì
-                        // cmd /C start dễ bị tách lệnh; chỉ exit khi đã chạy script.
+                    } else if shell_execute_path_impl("open", Path::new(&script), 0) {
+                        // Ẩn cửa sổ console của script cập nhật (show_cmd = 0);
+                        // chỉ exit khi đã chạy script.
                         self.save_settings();
                         std::process::exit(0);
                     } else {
@@ -4779,12 +4779,20 @@ impl App {
                 btn_secondary("Hoàn tác", Message::UndoTweaks),
             ]
             .spacing(8),
-            checkbox(self.restore_point)
-                .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
-                .on_toggle(|_| Message::ToggleRestorePoint)
-                .size(15)
-                .text_size(12)
-                .style(checkbox_style),
+            if matches!(self.confirm_action, Some("apply_tweaks")) {
+                checkbox(self.restore_point)
+                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
+                    .size(15)
+                    .text_size(12)
+                    .style(checkbox_style)
+            } else {
+                checkbox(self.restore_point)
+                    .label("Tạo Restore Point trước khi áp dụng (có thể 30–60 giây)")
+                    .on_toggle(|_| Message::ToggleRestorePoint)
+                    .size(15)
+                    .text_size(12)
+                    .style(checkbox_style)
+            },
             container(space::horizontal())
                 .width(Length::Fill)
                 .height(Length::Fixed(1.0))
@@ -5541,7 +5549,7 @@ unsafe extern "system" {
 }
 
 // Một chỗ khai báo ShellExecuteW dùng chung cho mở file/thư mục và nâng quyền.
-fn shell_execute_path(operation: &str, target: &Path) -> bool {
+fn shell_execute_path_impl(operation: &str, target: &Path, show_cmd: i32) -> bool {
     let file: Vec<u16> = target
         .as_os_str()
         .encode_wide()
@@ -5558,10 +5566,14 @@ fn shell_execute_path(operation: &str, target: &Path) -> bool {
             file.as_ptr(),
             std::ptr::null(),
             std::ptr::null(),
-            1,
+            show_cmd,
         )
     };
     (ret as isize) > 32
+}
+
+fn shell_execute_path(operation: &str, target: &Path) -> bool {
+    shell_execute_path_impl(operation, target, 1)
 }
 
 fn elevate_current_process() -> bool {

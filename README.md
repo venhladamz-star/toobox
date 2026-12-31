@@ -1,22 +1,21 @@
-# Toolbox v3.2.10
+# Toolbox v3.2.11
 
 Toolbox Windows: **frontend Rust/iced 0.14** + **backend Python** (`toolbox_backend.py`, bridge JSON-line thường trú).
 Ứng dụng 5 tab: Tải Nhạc/Video, Tải Ứng Dụng, Kích Hoạt Windows/Office, Sau Cài Win (Tối ưu an toàn + Công cụ + Restore Point), Đăng Ký Học VNU (CDP tự viết).
 
 ## Tải bản chạy
 
-Vào mục **Releases** → bản mới nhất `v3.2.10`:
+Vào mục **Releases** → bản mới nhất `v3.2.11`:
 
 - `Toolbox.exe` — **chỉ cần 1 file này là chạy được**. Exe đã nhúng sẵn backend Python + runtime Python; lần đầu chạy tự giải nén vào `%LOCALAPPDATA%\Toolbox\source-code` (các tool nặng ffmpeg/deno/yt-dlp/aria2c tự tải khi cần). Tự cập nhật qua GitHub Releases, verify SHA-256 + chữ ký Authenticode.
 - `Toolbox-update.zip` — gói tự cập nhật kèm backend + source (checksums.sha256 được ký RSA-SHA256 + signer.cer).
-- `Toolbox-v3.2.10-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c; có marker `RELEASE_BUILD` khoá override dev).
+- `Toolbox-v3.2.11-full.zip` — bản portable đầy đủ (offline): `Toolbox.exe` + `source-code/` (gồm `runtime/python`, `important_library` với sẵn ffmpeg/deno/yt-dlp/aria2c; có marker `RELEASE_BUILD` khoá override dev).
 
-## Có gì ở v3.2.10 (audit vòng 20)
+## Có gì ở v3.2.11 (audit vòng 21)
 
-- **Rollback updater (Critical):** sửa cú pháp PowerShell `_update_kill_ps` (đã kiểm parse 0 lỗi) — rollback kill đúng cây tiến trình trước khi copy `.bak`.
-- **System32:** `chcp.com` và `srclient.dll` dùng đường dẫn System32; bỏ `winget` gọi trần trong script WindowsAI.
-- **Frontend:** queue không kẹt sau `app_update`; cờ `download_done_ok` chống race done ok vs Hủy gây retry/tải trùng; `min_size` động theo work area nhỏ; reload Restore Point chỉ khi có yêu cầu tạo RP.
-- **Kế thừa v3.2.9:** System32 resolver toàn backend, portable verify full runtime manifesto, rollback giữ app cũ, confirm/restore state, EVKey reparse.
+- **UI/Low:** checkbox Restore Point disable thật (bỏ `on_toggle`) khi đang chờ xác nhận; palette 9 dòng để lệnh Cài đặt không bị ẩn; script updater chạy ẩn console (`show_cmd=0`).
+- **Backend:** `_path_is_reparse` set `restype/argtypes` chuẩn (`c_uint32`/`c_wchar_p`).
+- **Kế thừa:** Critical PS kill syntax đã sửa, System32 toàn backend, portable verify full runtime, rollback giữ app cũ/cleanup, queue/race/min_size/restore state.
 - Test: **115** backend-bridge + **81** integration + **12** Rust unit = **208 PASS**; build 0 lỗi/0 warning.
 
 ## Cấu trúc repo
@@ -30,7 +29,7 @@ Vào mục **Releases** → bản mới nhất `v3.2.10`:
     └── frontend/ (Rust/iced + tests + build_bundle.py + docs/design/DESIGN.md)
 ```
 
-Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.10-full.zip` ở Releases.
+Repo chỉ chứa mã nguồn; bản đầy đủ nằm trong `Toolbox-v3.2.11-full.zip` ở Releases.
 
 ## Build lại
 

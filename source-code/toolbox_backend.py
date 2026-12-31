@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.10"
+APP_VERSION = "3.2.11"
 
 
 class DummyStream(io.StringIO):
@@ -4597,7 +4597,10 @@ _PS_EXE = _system32_exe("WindowsPowerShell", "v1.0", "powershell.exe")
 
 def _path_is_reparse(path):
     try:
-        attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+        fn = ctypes.windll.kernel32.GetFileAttributesW
+        fn.restype = ctypes.c_uint32
+        fn.argtypes = [ctypes.c_wchar_p]
+        attrs = fn(str(path))
         return attrs != 0xFFFFFFFF and bool(attrs & 0x400)
     except Exception:
         return True
