@@ -95,7 +95,7 @@ def main():
 
     # ── 1. Pure functions ────────────────────────────────────────────────
     print("\n[1] Pure functions")
-    ok("APP_VERSION", mod.APP_VERSION == "3.1.10", mod.APP_VERSION)
+    ok("APP_VERSION", mod.APP_VERSION == "3.1.11", mod.APP_VERSION)
     ok(
         "constants audio",
         len(mod.DL_AUDIO_FORMATS) == 5 and len(mod.DL_VIDEO_QUALITIES) == 6,
@@ -651,6 +651,44 @@ def main():
             denied.get("exists") is None,
             str(denied),
         )
+        weird = mod._reg_query_value(
+            r"HKCU\Software\ToolboxTest",
+            "X",
+            runner=lambda argv, timeout=60: (0, "unexpected output"),
+        )
+        ok(
+            "_reg_query_value rc=0 không parse được → exists None",
+            weird.get("exists") is None,
+            str(weird),
+        )
+        ok(
+            "VNU chrome-error/edge-error là trạng thái trung gian",
+            mod.vnu_classify_login_state(
+                {"url": "chrome-error://chromewebdata/", "readyState": "complete"}
+            )[0]
+            == "unknown"
+            and mod.vnu_classify_login_state(
+                {"url": "edge-error://edgewebdata/", "readyState": "complete"}
+            )[0]
+            == "unknown",
+        )
+        ok(
+            "VNU captcha/validation không bị báo nhầm bad_credentials",
+            mod.vnu_classify_login_state(
+                {
+                    "url": "https://dangkyhoc.vnu.edu.vn/dang-nhap",
+                    "error": "Mã xác thực không hợp lệ",
+                }
+            )[0]
+            == "unknown"
+            and mod.vnu_classify_login_state(
+                {
+                    "url": "https://dangkyhoc.vnu.edu.vn/dang-nhap",
+                    "error": "Sai tên truy cập hoặc mật khẩu không đúng",
+                }
+            )[0]
+            == "bad_credentials",
+        )
         app_url_bad = False
         try:
             mod._validate_app_download_url(
@@ -1166,7 +1204,7 @@ def main():
         ok(
             "ping #1",
             v["ok"]
-            and v["data"]["version"] == "3.1.10"
+            and v["data"]["version"] == "3.1.11"
             and isinstance(v["data"]["admin"], bool),
             f"{ms1:.0f} ms",
         )
@@ -1279,7 +1317,7 @@ def main():
         errors="replace",
         timeout=30,
     )
-    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.10" in r.stdout)
+    ok("CLI không --bridge trả hướng dẫn", r.returncode == 2 and "3.1.11" in r.stdout)
     src = BACKEND.read_text(encoding="utf-8")
     ok("không còn import tkinter", "tkinter" not in src)
     ok(

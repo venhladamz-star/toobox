@@ -1,12 +1,12 @@
 # Toolbox — source code
 
-Bản chính: **Rust/iced 3.1.10** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
+Bản chính: **Rust/iced 3.1.11** (frontend) + **Python backend** (`toolbox_backend.py`, bridge JSON-line thường trú).
 
 ## Cấu trúc
 
 ```
 Toolbox/
-├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.10)
+├── Toolbox.exe              ← chạy app (Rust, đã nhúng icon + version 3.1.11)
 └── source-code/
     ├── toolbox_backend.py   ← backend Python (không còn Tkinter/UI)
     ├── runtime/python/      ← Python 3.13.15 embeddable + psutil (app tự dùng, KHÔNG cần Python hệ thống)
@@ -27,7 +27,7 @@ Toolbox/
 Chạy `Toolbox.exe` — app tự dùng Python đóng gói sẵn trong `source-code\runtime\python\python.exe`, không cần cài Python. Chỉ cần Microsoft Edge cho tab Đăng Ký Học.
 
 > Repo GitHub chỉ chứa mã nguồn (không chứa `runtime/` và `important_library/` do dung lượng lớn).
-> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.10-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
+> Bản chạy đầy đủ nằm ở mục **Releases**: `Toolbox-v3.1.11-full.zip` (giải nén rồi chạy `Toolbox.exe`) hoặc tự tải `Toolbox.exe` + bộ source; các tool `yt-dlp/deno/aria2c/ffmpeg` sẽ được backend tự tải và verify checksum nếu thiếu.
 
 ## Build lại frontend
 
@@ -67,7 +67,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   `TOOLBOX_UPDATE_URL` (nhận URL GitHub repo/release API, hoặc URL `manifest.json` dạng
   `{version, url, sha256, notes}`).
 
-## Tính năng vận hành (v3.1.10)
+## Tính năng vận hành (v3.1.11)
 
 - **Single-instance:** mở app lần 2 sẽ focus cửa sổ đang chạy rồi thoát.
 - **Log xoay vòng:** `source-code\logs\toolbox.log` tự xoay 5 MB (giữ `.1`–`.3`).
@@ -85,7 +85,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
   banner ghi chú thay đổi trước khi bấm **Cập nhật ngay**.
 - **Tùy chọn tải:** tải cả playlist, cookie trình duyệt, cắt quảng cáo (SponsorBlock), phụ đề
   + chapters (chọn ngôn ngữ), PO Token (YouTube); hiển thị tốc độ/ETA và dung lượng ổ đĩa trống.
-- **Giao diện & chuyển động (v3.1.10):**
+- **Giao diện & chuyển động (v3.1.11):**
   - **Quiet chrome:** thanh bên dịu hơn, ít viền, bỏ card “ENGINE” rườm rà; điều hướng dạng
     pill gọn (mã 01–05 + nhãn); footer chỉ còn 2 hàng nút (giao diện/cài đặt, cập nhật/ẩn tray)
     + gợi ý phím tắt. Header chỉ còn tiêu đề tab + chip trạng thái (Backend, quyền, bản mới).
@@ -138,7 +138,7 @@ Nút **Kiểm tra cập nhật** (sidebar) gọi GitHub Releases API của repo 
     10s; dọn `.zip` Deno, phân biệt timeout `reg query`, kill child yt-dlp mồ côi; palette luôn
     có lệnh Đóng; ghi atomic queue/history, lưu `restore_point` vào settings; build.rs lấy
     version từ Cargo + fail nếu resource lỗi; test Admin ổn định + test hồi quy mới; sửa docs.
-  - **Audit v3.1.10 (vòng 9 — subagent):** VNU coi `about:`/`edge:`/`chrome:` là trạng thái trung
+  - **Audit v3.1.11 (vòng 10 — subagent):** sửa Critical rollback updater: thêm cờ `SRC_APPLIED`,\n    chỉ khôi phục/xoá `source-code` khi script đã thực sự ghi đè (lỗi copy exe không còn xoá\n    nhầm bản cài lành); work area multi-monitor đổi sang `EnumDisplayMonitors` + DPI từng màn\n    hình (đúng cả mixed-DPI, tọa độ âm); `_reg_query_value` rc=0 không parse được → `exists=None`;\n    VNU nhận thêm `chrome-error`/`edge-error`, thu hẹp pattern lỗi đăng nhập (captcha/validation\n    không bị báo nhầm sai mật khẩu); chỉ dọn đúng thư mục `ToolboxUpdate-*` của lượt update lỗi;\n    reset progress khi tải lỗi/huỷ; palette \"Kiểm tra lại\" kiểm cả Office ở mọi tab; resume cây\n    tiến trình bỏ qua PID đã thoát; xoá byte mật khẩu VNU bằng `write_volatile`; docs/version 3.1.11.\n  - **Audit v3.1.10 (vòng 9 — subagent):** VNU coi `about:`/`edge:`/`chrome:` là trạng thái trung
     gian (không báo `blocked_domain` oan khi trang chưa commit); `_reg_query_value` chỉ trả
     `exists=False` khi đúng "not found", Access denied/lỗi khác trả `exists=None` để undo không
     xoá nhầm; resume suspend tiếp tục resume hết các PID còn lại (không bỏ dở gây treo con);

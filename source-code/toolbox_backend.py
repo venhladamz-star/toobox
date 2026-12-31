@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.1.10"
+APP_VERSION = "3.1.11"
 
 
 class DummyStream(io.StringIO):
@@ -2006,7 +2006,9 @@ def _reg_query_value(path, name, runner=None):
                 "type": m.group(2).upper(),
                 "value": (m.group(3) or "").strip(),
             }
-    return {"exists": False}
+    # rc=0 nhưng không parse được output (locale/định dạng lạ) → KHÔNG đoán
+    # là không tồn tại, tránh undo xoá nhầm giá trị thật.
+    return {"exists": None, "error": "không đọc được output reg query"}
 
 
 def _valid_tweak_id(tid):
@@ -3492,9 +3494,8 @@ _VNU_BROWSER_CANDIDATES = [
 _VNU_ERR_PATTERNS = [
     r"sai tên truy cập[^.\n]*",
     r"mật khẩu[^.\n]*không đúng[^.\n]*",
-    r"tài khoản[^.\n]*không[^.\n]*",
-    r"không hợp lệ[^.\n]*",
-    r"không tồn tại[^.\n]*",
+    r"tài khoản[^.\n]*không tồn tại[^.\n]*",
+    r"đăng nhập không đúng[^.\n]*",
 ]
 
 
@@ -3816,8 +3817,8 @@ def _vnu_state_script():
         "for(var i=0;i<sels.length;i++){var el=document.querySelector(sels[i]);"
         "if(el&&el.innerText&&el.innerText.trim()){err=el.innerText.trim();break;}}"
         "if(!err&&body){"
-        "var m=body.match(/[^.\\n]*(sai tên truy cập|mật khẩu không đúng|"
-        "không hợp lệ|tài khoản không|đăng nhập không đúng|không đúng)[^.\\n]*/i);"
+        "var m=body.match(/[^.\\n]*(sai tên truy cập|mật khẩu[^.\\n]*không đúng|"
+        "tài khoản[^.\\n]*không tồn tại|đăng nhập không đúng)[^.\\n]*/i);"
         "if(m){err=m[0].trim();}}"
         "var low=body.toLowerCase();"
         "var hasMenu=(low.indexOf('đăng ký môn học')>=0)||"
@@ -3865,7 +3866,14 @@ def _vnu_url_intermediate(url):
     """Trang trung gian của trình duyệt (about:blank/edge://newtab…) khi chưa commit."""
     try:
         p = urllib.parse.urlparse(str(url or "").strip())
-        return p.scheme.lower() in ("about", "edge", "chrome", "devtools")
+        return p.scheme.lower() in (
+            "about",
+            "edge",
+            "edge-error",
+            "chrome",
+            "chrome-error",
+            "devtools",
+        )
     except Exception:
         return False
 
@@ -4063,9 +4071,9 @@ def vnu_recent_login_warning(profile, now=None, window=_VNU_SESSION_MINUTES * 60
     if left <= 0:
         return None
     return (
-        "Vừa đăng nhập %d phút trước — phiên đăng ký của trường chỉ 20 phút. "
+        "Vừa đăng nhập %d phút trước — phiên đăng ký của trường chỉ %d phút. "
         "Đăng nhập lại ngay có thể làm mất phiên đang mở (bị đá ra)."
-        % max(0, int((now - last) // 60))
+        % (max(0, int((now - last) // 60)), max(1, int(window // 60)))
     )
 
 
@@ -5585,14 +5593,17 @@ def _stage_update_package(pkg_url, pkg_sha, upd_dir):
     return pkg_dir, got
 
 
-def stage_update(manifest, pid=None):
+def stage_update(manifest, pid=None, upd_dir=None):
     """Tải bản mới, verify SHA-256 + chữ ký, tạo script thay file (có backup/rollback)."""
     base_dir = os.path.dirname(os.path.abspath(__file__))
     target = os.path.abspath(os.path.join(base_dir, "..", "Toolbox.exe"))
     target_dir = os.path.dirname(target)
     # Thư mục random mỗi lần (không dùng chung %TEMP%\ToolboxUpdate cố định)
     # để giảm TOCTOU; frontend kiểm tra hash script trước khi chạy.
-    upd_dir = tempfile.mkdtemp(prefix="ToolboxUpdate-", dir=tempfile.gettempdir())
+    if upd_dir is None:
+        upd_dir = tempfile.mkdtemp(prefix="ToolboxUpdate-", dir=tempfile.gettempdir())
+    else:
+        os.makedirs(upd_dir, exist_ok=True)
     script = os.path.join(upd_dir, "apply_update.cmd")
     wait_block = ""
     if pid is not None:
@@ -5638,6 +5649,7 @@ def stage_update(manifest, pid=None):
         lines += [
             "set SRC_BACKUP_OK=0",
             "set SRC_HAD_OLD=0",
+            "set SRC_APPLIED=0",
             "set BAK_OK=0",
             # Xoá .bak cũ trước khi backup: nếu copy backup lỗi thì rollback
             # không được phép khôi phục nhầm bản .bak từ lần cập nhật trước.
@@ -5665,6 +5677,7 @@ def stage_update(manifest, pid=None):
         ]
         if have_src:
             lines += [
+                "set SRC_APPLIED=1",
                 'robocopy "%s" "%s" /E /IS /IT /NFL /NDL /NJH /NJS /NP >nul'
                 % (pkg_src, src_dst),
                 "if errorlevel 8 goto rollback",
@@ -5698,14 +5711,14 @@ def stage_update(manifest, pid=None):
         ]
         if have_src:
             lines += [
-                # Chỉ /MIR khi backup đã hoàn tất; backup lỗi giữa chừng thì
-                # KHÔNG đụng source-code gốc, chỉ dọn thư mục backup dở dang.
-                'if "%%SRC_BACKUP_OK%%"=="1" robocopy "%s" "%s" /MIR /NFL /NDL /NJH /NJS /NP >nul'
+                # Chỉ khôi phục / xoá source-code khi script ĐÃ thực sự bắt đầu
+                # ghi đè (SRC_APPLIED=1). Lỗi trước bước đó (vd copy exe lỗi)
+                # không được đụng tới bản cài lành.
+                'if "%%SRC_APPLIED%%"=="1" if "%%SRC_BACKUP_OK%%"=="1" robocopy "%s" "%s" /MIR /NFL /NDL /NJH /NJS /NP >nul'
                 % (src_bak, src_dst),
-                'if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
+                'if "%%SRC_APPLIED%%"=="1" if "%%SRC_HAD_OLD%%"=="0" if exist "%s" rmdir /S /Q "%s"'
                 % (src_dst, src_dst),
-                'if "%%SRC_BACKUP_OK%%"=="0" if exist "%s" rmdir /S /Q "%s"'
-                % (src_bak, src_bak),
+                'if exist "%s" rmdir /S /Q "%s"' % (src_bak, src_bak),
             ]
         lines += cleanup_lines
         lines += [
@@ -5803,6 +5816,7 @@ def stage_update(manifest, pid=None):
 
 
 def _bridge_update(a, emit):
+    upd_dir = None
     try:
         manifest_url = _update_manifest_url(a)
         if not manifest_url:
@@ -5833,7 +5847,8 @@ def _bridge_update(a, emit):
                 % (info.get("latest"), info.get("current")),
             }
         )
-        staged = stage_update(info, pid=a.get("pid"))
+        upd_dir = tempfile.mkdtemp(prefix="ToolboxUpdate-", dir=tempfile.gettempdir())
+        staged = stage_update(info, pid=a.get("pid"), upd_dir=upd_dir)
         emit(
             {
                 "event": "line",
@@ -5855,16 +5870,10 @@ def _bridge_update(a, emit):
             }
         )
     except Exception as exc:
-        # Dọn thư mục stage tạm nếu tải/verify lỗi giữa chừng.
-        try:
-            for name in os.listdir(tempfile.gettempdir()):
-                if name.startswith("ToolboxUpdate-"):
-                    shutil.rmtree(
-                        os.path.join(tempfile.gettempdir(), name),
-                        ignore_errors=True,
-                    )
-        except Exception:
-            pass
+        # Chỉ dọn đúng thư mục stage của lượt update này, không xoá thư mục
+        # cùng prefix của tiến trình/lượt khác trong %TEMP%.
+        if upd_dir:
+            shutil.rmtree(upd_dir, ignore_errors=True)
         emit({"event": "done", "ok": False, "error": str(exc)})
 
 

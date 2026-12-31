@@ -122,7 +122,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.1.10";
+const APP_VERSION: &str = "3.1.11";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -736,6 +736,7 @@ struct App {
     restore_selected: Option<u32>,
     restore_error: String,
     restore_loaded: bool,
+    refresh_both: bool,
     // Tab 5
     vnu_url: String,
     vnu_user: String,
@@ -830,6 +831,7 @@ impl Default for App {
             restore_selected: None,
             restore_error: String::new(),
             restore_loaded: false,
+            refresh_both: false,
             vnu_url: "https://dangkyhoc.vnu.edu.vn/dang-nhap".into(),
             vnu_user: String::new(),
             vnu_pw: String::new(),
@@ -1099,6 +1101,7 @@ impl App {
                 let _ = self.update(Message::UndoTweaks);
             }
             "refresh_status" => {
+                self.refresh_both = true;
                 let _ = self.update(Message::RefreshStatus);
             }
             "confirm_yes" => {
@@ -1489,6 +1492,8 @@ impl App {
 
     // Xử lý lỗi tải dùng chung cho done ok=false và khi bridge Python chết giữa lúc tải.
     fn handle_download_failure(&mut self, err: &str, detail: Option<String>) {
+        // Tải lỗi/huỷ giữa chừng không được để thanh tiến trình kẹt ở % cũ.
+        self.progress = 0.0;
         let detail = detail.or_else(|| self.current_job_error_detail.take());
         let classify_src = detail.as_deref().unwrap_or(err);
         let friendly = friendly_download_error(classify_src);
@@ -1753,7 +1758,7 @@ impl App {
                     }
                     if pending == Some("vnu_login") {
                         // Không giữ mật khẩu trong RAM sau khi đăng nhập xong.
-                        self.vnu_pw.clear();
+                        wipe_secret(&mut self.vnu_pw);
                     }
                     if pending == Some("download_start") {
                         self.retry_attempt = 0;
@@ -2086,7 +2091,7 @@ impl App {
             }
             Some("vnu_clear_session") => {
                 if data["ok"].as_bool().unwrap_or(false) {
-                    self.vnu_pw.clear();
+                    wipe_secret(&mut self.vnu_pw);
                     self.push_log("✓ Đã xoá phiên đăng nhập VNU.");
                 } else {
                     self.push_log("⚠ Không xoá được phiên VNU.");
@@ -2354,7 +2359,7 @@ impl App {
             let mut chained = false;
             if !bridge_failed
                 && matches!(finished, Some("windows_status"))
-                && self.tab == 2
+                && (self.tab == 2 || self.refresh_both)
             {
                 self.start_backend("office_status", json!({}));
                 chained = true;
@@ -2387,6 +2392,9 @@ impl App {
                     self.detail = "Đang kiểm tra bản quyền…".into();
                     chained = true;
                 }
+            }
+            if finished == Some("windows_status") || bridge_failed {
+                self.refresh_both = false;
             }
             if !chained
                 && finished != Some("app_update")
@@ -3039,7 +3047,10 @@ impl App {
             }
             Message::VnuUrl(v) => self.vnu_url = v,
             Message::VnuUser(v) => self.vnu_user = v,
-            Message::VnuPw(v) => self.vnu_pw = v,
+            Message::VnuPw(v) => {
+                wipe_secret(&mut self.vnu_pw);
+                self.vnu_pw = v;
+            }
             Message::VnuLogin => {
                 if self.vnu_user.trim().is_empty() || self.vnu_pw.is_empty() {
                     self.push_log("⚠ Nhập tài khoản và mật khẩu VNU trước.");
@@ -5529,10 +5540,10 @@ fn suspend_process_tree(root_pid: u32, pause: bool) -> bool {
         for pid in order {
             let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid);
             if h.is_null() {
-                all_ok = false;
-                // Resume: tiếp tục resume các PID còn lại, không bỏ dở khiến
-                // tiến trình con khác bị treo vĩnh viễn.
+                // Resume: PID đã thoát/không mở được coi như bỏ qua hợp lệ,
+                // vẫn resume các PID còn lại và không báo lỗi giả lên UI.
                 if pause {
+                    all_ok = false;
                     break;
                 }
                 continue;
@@ -5863,7 +5874,7 @@ unsafe extern "system" {
 }
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 struct WinRect {
     left: i32,
     top: i32,
@@ -6122,6 +6133,16 @@ fn short_url(u: &str, max: usize) -> String {
     }
 }
 
+/// Ghi đè byte bằng 0 trước khi clear để mật khẩu không còn nằm trong RAM.
+fn wipe_secret(s: &mut String) {
+    unsafe {
+        for b in s.as_mut_vec().iter_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    s.clear();
+}
+
 fn main_window_max_or_min() -> bool {
     match find_main_window(false) {
         Some(hwnd) => unsafe { IsZoomed(hwnd) != 0 || IsIconic(hwnd) != 0 },
@@ -6145,12 +6166,6 @@ struct WinGeom {
 }
 
 #[repr(C)]
-struct WinPoint {
-    x: i32,
-    y: i32,
-}
-
-#[repr(C)]
 struct MonitorInfo {
     cb_size: u32,
     rc_monitor: WinRect,
@@ -6158,67 +6173,107 @@ struct MonitorInfo {
     dw_flags: u32,
 }
 
-fn logical_work_area_at(px: i32, py: i32) -> Option<WinRect> {
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn MonitorFromPoint(pt: WinPoint, flags: u32) -> *mut std::ffi::c_void;
-        fn GetMonitorInfoW(hmon: *mut std::ffi::c_void, mi: *mut MonitorInfo) -> i32;
-    }
-    #[link(name = "shcore")]
-    unsafe extern "system" {
-        fn GetDpiForMonitor(
-            hmon: *mut std::ffi::c_void,
-            dpi_type: i32,
-            dpi_x: *mut u32,
-            dpi_y: *mut u32,
-        ) -> i32;
-    }
-    let mon = unsafe {
-        MonitorFromPoint(
-            WinPoint { x: px, y: py },
-            0, // MONITOR_DEFAULTTONULL
-        )
-    };
-    if mon.is_null() {
-        return None;
+struct MonitorPick {
+    px: i32,
+    py: i32,
+    work: Option<WinRect>,
+}
+
+fn pick_logical_work_area(px: i32, py: i32, monitors: &[(WinRect, WinRect)]) -> Option<WinRect> {
+    monitors
+        .iter()
+        .find(|(mon, _)| px >= mon.left && px < mon.right && py >= mon.top && py < mon.bottom)
+        .map(|(_, work)| *work)
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn EnumDisplayMonitors(
+        hdc: *mut std::ffi::c_void,
+        lprc_clip: *mut WinRect,
+        lpfn_enum: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *mut std::ffi::c_void,
+            *mut WinRect,
+            isize,
+        ) -> i32,
+        dw_data: isize,
+    ) -> i32;
+    fn GetMonitorInfoW(hmon: *mut std::ffi::c_void, mi: *mut MonitorInfo) -> i32;
+}
+
+#[link(name = "shcore")]
+unsafe extern "system" {
+    fn GetDpiForMonitor(
+        hmon: *mut std::ffi::c_void,
+        dpi_type: i32,
+        dpi_x: *mut u32,
+        dpi_y: *mut u32,
+    ) -> i32;
+}
+
+unsafe extern "system" fn collect_monitor_work(
+    hmon: *mut std::ffi::c_void,
+    _hdc: *mut std::ffi::c_void,
+    _clip: *mut WinRect,
+    lparam: isize,
+) -> i32 {
+    let ctx = unsafe { &mut *(lparam as *mut MonitorPick) };
+    if ctx.work.is_some() {
+        return 0;
     }
     let mut mi = MonitorInfo {
         cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-        rc_monitor: WinRect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
-        rc_work: WinRect {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        },
+        rc_monitor: WinRect::default(),
+        rc_work: WinRect::default(),
         dw_flags: 0,
     };
-    if unsafe { GetMonitorInfoW(mon, &mut mi) } == 0 {
-        return None;
+    if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+        return 1;
     }
-    let rc = mi.rc_work;
-    if rc.right <= rc.left || rc.bottom <= rc.top {
-        return None;
-    }
+    // Mỗi màn hình có DPI riêng: đổi rcMonitor/rcWork physical của chính nó
+    // về logical (cùng hệ toạ độ với vị trí cửa sổ iced lưu) rồi mới so điểm.
     let mut dx: u32 = 0;
     let mut dy: u32 = 0;
-    let dpi = if unsafe { GetDpiForMonitor(mon, 0, &mut dx, &mut dy) } == 0 && dx >= 96 {
+    let dpi = if unsafe { GetDpiForMonitor(hmon, 0, &mut dx, &mut dy) } == 0 && dx >= 96 {
         dx
     } else {
         unsafe { GetDpiForSystem() }
     };
     let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
-    Some(WinRect {
+    let to_logical = |rc: WinRect| WinRect {
         left: (rc.left as f32 / scale).round() as i32,
         top: (rc.top as f32 / scale).round() as i32,
         right: (rc.right as f32 / scale).round() as i32,
         bottom: (rc.bottom as f32 / scale).round() as i32,
-    })
+    };
+    let mon = to_logical(mi.rc_monitor);
+    let work = to_logical(mi.rc_work);
+    if work.right <= work.left || work.bottom <= work.top {
+        return 1;
+    }
+    if let Some(found) = pick_logical_work_area(ctx.px, ctx.py, &[(mon, work)]) {
+        ctx.work = Some(found);
+        return 0;
+    }
+    1
+}
+
+fn logical_work_area_at(px: i32, py: i32) -> Option<WinRect> {
+    let mut ctx = MonitorPick {
+        px,
+        py,
+        work: None,
+    };
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            collect_monitor_work,
+            &mut ctx as *mut MonitorPick as isize,
+        );
+    }
+    ctx.work
 }
 
 fn logical_work_area() -> WinRect {
@@ -6270,10 +6325,18 @@ fn clamp_window_geom(g: WinGeom, work: WinRect, min_w: i32, min_h: i32) -> WinGe
 
 fn load_window_geometry() -> (f32, f32, iced::window::Position) {
     let st = load_settings_value();
-    let raw_w = st["window"]["w"].as_f64().unwrap_or(1160.0).round() as i32;
-    let raw_h = st["window"]["h"].as_f64().unwrap_or(675.0).round() as i32;
-    let raw_w = if raw_w > 0 { raw_w } else { 1160 };
-    let raw_h = if raw_h > 0 { raw_h } else { 675 };
+    let raw_w = st["window"]["w"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .unwrap_or(1160.0)
+        .round() as i32;
+    let raw_h = st["window"]["h"]
+        .as_f64()
+        .filter(|v| v.is_finite())
+        .unwrap_or(675.0)
+        .round() as i32;
+    let raw_w = if raw_w > 0 { raw_w.min(10000) } else { 1160 };
+    let raw_h = if raw_h > 0 { raw_h.min(10000) } else { 675 };
     let saved_pos = match (st["window"]["x"].as_f64(), st["window"]["y"].as_f64()) {
         (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
             Some((x.round() as i32, y.round() as i32))
@@ -6283,9 +6346,11 @@ fn load_window_geometry() -> (f32, f32, iced::window::Position) {
     // Chọn work area theo màn hình chứa vị trí đã lưu (hỗ trợ multi-monitor,
     // kể cả tọa độ âm); nếu điểm không thuộc màn hình nào → về màn hình chính.
     let work = match saved_pos {
-        Some((x, y)) => {
-            logical_work_area_at(x + raw_w / 2, y + raw_h / 2).unwrap_or_else(logical_work_area)
-        }
+        Some((x, y)) => logical_work_area_at(
+            x.saturating_add(raw_w / 2),
+            y.saturating_add(raw_h / 2),
+        )
+        .unwrap_or_else(logical_work_area),
         None => logical_work_area(),
     };
     let work_w = work.right - work.left;
@@ -7648,6 +7713,39 @@ mod tests {
         let la = contrast_lum(a);
         let lb = contrast_lum(b);
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn pick_logical_work_area_handles_negative_and_mixed_dpi() {
+        let primary_mon = WinRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let primary_work = WinRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        // Màn hình phụ bên trái @150%: 1920x1080 physical → 1280x720 logical.
+        let left_mon = WinRect {
+            left: -1280,
+            top: 0,
+            right: 0,
+            bottom: 720,
+        };
+        let left_work = WinRect {
+            left: -1280,
+            top: 0,
+            right: 0,
+            bottom: 680,
+        };
+        let mons = [(primary_mon, primary_work), (left_mon, left_work)];
+        assert_eq!(pick_logical_work_area(-200, 300, &mons), Some(left_work));
+        assert_eq!(pick_logical_work_area(500, 300, &mons), Some(primary_work));
+        assert_eq!(pick_logical_work_area(-3000, 300, &mons), None);
     }
 
     #[test]

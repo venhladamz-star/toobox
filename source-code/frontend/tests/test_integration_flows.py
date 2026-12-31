@@ -1050,6 +1050,9 @@ def test_update(mod):
                 and "source-code" in script_pkg
                 and "SRC_BACKUP_OK" in script_pkg
                 and "SRC_HAD_OLD" in script_pkg
+                and "SRC_APPLIED" in script_pkg
+                and 'if "%SRC_APPLIED%"=="1" if "%SRC_HAD_OLD%"=="0"' in script_pkg
+                and "set SRC_APPLIED=1" in script_pkg
                 and "BAK_OK" in script_pkg
                 and "(goto) 2>nul" in script_pkg
                 and staged_src.is_file()
