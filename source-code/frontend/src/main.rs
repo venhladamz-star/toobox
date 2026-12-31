@@ -118,7 +118,7 @@ fn pal() -> &'static Palette {
         &LIGHT
     }
 }
-const APP_VERSION: &str = "3.2.9";
+const APP_VERSION: &str = "3.2.10";
 const LOGO_MARK_PNG: &[u8] = include_bytes!("../assets/logo-128.png");
 const LOGO_ICON_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 
@@ -654,6 +654,7 @@ struct App {
     busy: bool,
     busy_since: Option<Instant>,
     watchdog_tries: u8,
+    download_done_ok: bool,
     req_seq: u64,
     active_id: u64,
     rx: Option<Receiver<String>>,
@@ -752,6 +753,7 @@ impl Default for App {
             busy: false,
             busy_since: None,
             watchdog_tries: 0,
+            download_done_ok: false,
             req_seq: 0,
             active_id: 0,
             rx: None,
@@ -1327,6 +1329,7 @@ impl App {
             self.probe_due = None;
             self.download_paused = false;
             self.cancelling_download = false;
+            self.download_done_ok = false;
             self.retry_due = None;
             self.retry_job = None;
             self.last_error = None;
@@ -1529,6 +1532,7 @@ impl App {
         };
         self.confirm_action = None;
         self.confirm_seq = None;
+        self.download_done_ok = false;
         self.req_seq = self.req_seq.wrapping_add(1);
         self.active_id = self.req_seq;
         let req = json!({"id": self.active_id, "cmd": cmd, "args": args}).to_string();
@@ -1630,6 +1634,9 @@ impl App {
                 let pending = self.pending;
                 if ok {
                     // Hoàn tất thắng yêu cầu huỷ đang chờ → tránh ghi 2 history/toast mâu thuẫn.
+                    if pending == Some("download_start") {
+                        self.download_done_ok = true;
+                    }
                     self.cancelling_download = false;
                 }
                 if pending == Some("app_update") {
@@ -1977,6 +1984,7 @@ impl App {
                 if let Some(rp) = data.get("restore_point") {
                     if rp["ok"].as_bool().unwrap_or(false)
                         && pending == Some("run_tweaks")
+                        && self.restore_point
                     {
                         self.restore_loaded = false;
                         self.restore_error.clear();
@@ -2291,7 +2299,9 @@ impl App {
                     }
                 }
                 bridge_failed = true;
-                if self.cancelling_download && self.pending == Some("download_start") {
+                if self.pending == Some("download_start")
+                    && (self.cancelling_download || self.download_done_ok)
+                {
                     worker_done = true;
                     continue;
                 }
@@ -2410,7 +2420,6 @@ impl App {
                 self.refresh_both = false;
             }
             if !chained
-                && finished != Some("app_update")
                 && self.retry_due.is_none()
                 && !self.download_queue.is_empty()
             {
@@ -8096,10 +8105,12 @@ fn main() -> iced::Result {
     let _ = backend_script();
     crate::tray::start();
     let (w, h, pos) = load_window_geometry();
+    let min_w = MIN_WIN_W.min(w as i32).max(320) as f32;
+    let min_h = MIN_WIN_H.min(h as i32).max(240) as f32;
     iced::application(App::boot, App::update, App::view)
         .window(iced::window::Settings {
             icon: iced::window::icon::from_file_data(LOGO_ICON_PNG, None).ok(),
-            min_size: Some(iced::Size::new(MIN_WIN_W as f32, MIN_WIN_H as f32)),
+            min_size: Some(iced::Size::new(min_w, min_h)),
             ..Default::default()
         })
         .title("Toolbox")

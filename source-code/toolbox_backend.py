@@ -20,7 +20,7 @@ import hashlib
 import ctypes
 import io
 
-APP_VERSION = "3.2.9"
+APP_VERSION = "3.2.10"
 
 
 class DummyStream(io.StringIO):
@@ -1133,7 +1133,11 @@ def restore_to_point(seq, runner=None):
 def _remove_restore_point_win(seq):
     """Gọi Windows API srclient.dll!SRRemoveRestorePoint(seq); trả mã lỗi (0 = OK)."""
     try:
-        dll = ctypes.WinDLL("srclient.dll")
+        dll_path = os.path.join(
+            os.environ.get("SystemRoot") or r"C:\Windows", "System32", "srclient.dll"
+        )
+        _assert_no_reparse(dll_path)
+        dll = ctypes.WinDLL(dll_path)
     except Exception as exc:
         raise RuntimeError("Không mở được srclient.dll: %s" % exc)
     try:
@@ -1453,7 +1457,6 @@ try {
   $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   if ($appx) { New-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore\EndOfLife\$sid\$appx" -Force | Out-Null }
   Get-AppxPackage -AllUsers '*Copilot*' | Remove-AppxPackage -AllUsers
-  winget uninstall -e --name "Copilot" --silent --force --accept-source-agreements | Out-Null
   Get-AppxPackage -AllUsers Microsoft.MicrosoftOfficeHub | Remove-AppxPackage -AllUsers
   if ($appx) { Remove-AppxPackage $appx }
   if (Get-Service -Name WSAIFabricSvc -ErrorAction SilentlyContinue) { Set-Service -Name WSAIFabricSvc -StartupType Disabled }
@@ -1859,7 +1862,7 @@ def _explorer_restart(runner=None):
     script = (
         "Get-Process -Name explorer -ErrorAction SilentlyContinue | ForEach-Object { "
         "Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }; "
-        'Start-Sleep -Milliseconds 500; Start-Process "$env:SystemRoot\\System32\\explorer.exe"' 
+        'Start-Sleep -Milliseconds 500; Start-Process "$env:SystemRoot\\System32\\explorer.exe"'
     )
     return runner(
         [_PS_EXE, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -4616,14 +4619,52 @@ def _assert_no_reparse(path):
 
 
 _SYS_TOOLS = {
-    "cscript", "cscript.exe", "reg", "reg.exe", "tasklist", "tasklist.exe",
-    "msconfig", "msconfig.exe", "dism", "dism.exe", "cleanmgr", "cleanmgr.exe",
-    "cmd", "cmd.exe", "mountvol", "mountvol.exe", "net", "net.exe",
-    "taskkill", "taskkill.exe", "w32tm", "w32tm.exe", "schtasks", "schtasks.exe",
-    "sc", "sc.exe", "netsh", "netsh.exe", "fsutil", "fsutil.exe",
-    "bcdedit", "bcdedit.exe", "robocopy", "robocopy.exe", "takeown", "takeown.exe",
-    "powercfg", "powercfg.exe", "msiexec", "msiexec.exe",
-    "icacls", "icacls.exe", "chkdsk", "chkdsk.exe", "sfc", "sfc.exe",
+    "cscript",
+    "cscript.exe",
+    "reg",
+    "reg.exe",
+    "tasklist",
+    "tasklist.exe",
+    "msconfig",
+    "msconfig.exe",
+    "dism",
+    "dism.exe",
+    "cleanmgr",
+    "cleanmgr.exe",
+    "cmd",
+    "cmd.exe",
+    "mountvol",
+    "mountvol.exe",
+    "net",
+    "net.exe",
+    "taskkill",
+    "taskkill.exe",
+    "w32tm",
+    "w32tm.exe",
+    "schtasks",
+    "schtasks.exe",
+    "sc",
+    "sc.exe",
+    "netsh",
+    "netsh.exe",
+    "fsutil",
+    "fsutil.exe",
+    "bcdedit",
+    "bcdedit.exe",
+    "robocopy",
+    "robocopy.exe",
+    "takeown",
+    "takeown.exe",
+    "powercfg",
+    "powercfg.exe",
+    "msiexec",
+    "msiexec.exe",
+    "icacls",
+    "icacls.exe",
+    "chkdsk",
+    "chkdsk.exe",
+    "sfc",
+    "sfc.exe",
 }
 
 
@@ -5128,7 +5169,9 @@ def _bridge_app_download(a, emit):
                         res["ok"].remove(app["key"])
                     continue
                 cmd = (
-                    [_system32_exe("msiexec.exe"), "/i", path] if path.lower().endswith(".msi") else [path]
+                    [_system32_exe("msiexec.exe"), "/i", path]
+                    if path.lower().endswith(".msi")
+                    else [path]
                 )
                 # Không cho installer thừa hưởng pipe stdout/stderr của bridge:
                 # nếu installer treo, bridge vẫn không bị giữ pipe và dễ dọn hơn.
@@ -5858,7 +5901,7 @@ def _update_verify_ps(target):
 
 
 def _update_kill_ps(target):
-    """Dừng exe đích (và tiến trình con) trước khi rollback để thay file không bị khoá."""
+    """D?ng exe ??ch (v? to?n b? c?y ti?n tr?nh con) tr??c khi rollback."""
     proc_name = os.path.splitext(os.path.basename(target))[0].replace("'", "''")
     target_ps = target.replace("'", "''")
     return (
@@ -5867,9 +5910,9 @@ def _update_kill_ps(target):
         "Select-Object -First 1; if ($p) { $all = Get-CimInstance Win32_Process; "
         "$ids = @($p.Id); $changed = $true; while ($changed) { $changed = $false; "
         "foreach ($proc in $all) { if (($ids -contains $proc.ParentProcessId) -and "
-        "($ids -notcontains $proc.ProcessId)) { $ids += $proc.ProcessId; $changed = $true } }; }; "
+        "($ids -notcontains $proc.ProcessId)) { $ids += $proc.ProcessId; $changed = $true } } }; "
         "foreach ($id in $ids) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue; "
-        "try { Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue } catch {} }; }}"
+        "Wait-Process -Id $id -Timeout 5 -ErrorAction SilentlyContinue }; "
         "Start-Sleep -Milliseconds 500 }" % (proc_name, target_ps)
     )
 
@@ -5940,7 +5983,12 @@ def stage_update(manifest, pid=None, upd_dir=None):
                 os.path.join(upd_dir, "package.zip"),
             ),
         ]
-        lines = ["@echo off", "chcp 65001 >nul", "setlocal", '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul']
+        lines = [
+            "@echo off",
+            '"%SystemRoot%\\System32\\chcp.com" 65001 >nul',
+            "setlocal",
+            '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
+        ]
         if wait_block:
             lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
         lines += [
@@ -6032,7 +6080,8 @@ def stage_update(manifest, pid=None, upd_dir=None):
             % (target, target, target),
             'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
             'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
-            'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail' % target,
+            'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail'
+            % target,
             'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         ]
         if have_src:
@@ -6102,7 +6151,12 @@ def stage_update(manifest, pid=None, upd_dir=None):
         except OSError:
             pass
         raise
-    lines = ["@echo off", "chcp 65001 >nul", "setlocal", '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul']
+    lines = [
+        "@echo off",
+        '"%SystemRoot%\\System32\\chcp.com" 65001 >nul',
+        "setlocal",
+        '"%SystemRoot%\\System32\\ping.exe" -n 2 127.0.0.1 >nul',
+    ]
     if wait_block:
         lines.extend(wait_block.rstrip("\r\n").split("\r\n"))
     lines += [
@@ -6138,7 +6192,8 @@ def stage_update(manifest, pid=None, upd_dir=None):
         % (target, target, target),
         'if "%BAK_OK%"=="1" if errorlevel 1 goto rollback_fail',
         'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" del /Q "%s" 2>nul' % target,
-        'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail' % target,
+        'if "%%BAK_OK%%"=="0" if "%%TARGET_NEW%%"=="1" if exist "%s" goto rollback_fail'
+        % target,
         'if "%%BAK_OK%%"=="0" if exist "%s.bak" del /Q "%s.bak"' % (target, target),
         'del /Q "%s" 2>nul' % tmp_exe,
         'if not exist "%s" goto rollback_fail' % target,
